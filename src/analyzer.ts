@@ -115,6 +115,8 @@ export interface GateReport {
 export interface CliEnv {
   ANALYZER_API_KEY: string;
   ANALYZER_URL: string;
+  /** The commit `scan new` records when no --commit is given, over the runner's own. */
+  GITHUB_SHA?: string;
 }
 
 export interface CliCall {
@@ -255,6 +257,9 @@ function scanNewArgs(upload: Upload): string[] {
     '--type',
     upload.scanType,
     ...(upload.buildVex ? ['--vex', path.resolve(upload.buildVex)] : []),
+    ...(upload.label ? ['--label', upload.label] : []),
+    ...(upload.commit ? ['--commit', upload.commit] : []),
+    ...(upload.digest ? ['--digest', upload.digest] : []),
   ];
 }
 
@@ -265,7 +270,9 @@ export async function scanNew(
   upload: Upload,
   timeoutSeconds?: number,
 ): Promise<NewScan> {
-  const { json } = await run(cli, env, scanNewArgs(upload), [EXIT_DONE], timeoutSeconds);
+  // A CLI with version support reads the commit from GITHUB_SHA; v1.1.0 ignores it.
+  const newEnv = upload.defaultCommit ? { ...env, GITHUB_SHA: upload.defaultCommit } : env;
+  const { json } = await run(cli, newEnv, scanNewArgs(upload), [EXIT_DONE], timeoutSeconds);
   const scan = json as NewScan;
   if (typeof scan.id !== 'string') {
     throw new CliError(EXIT_DONE, `analyzer scan new printed no scan id: ${JSON.stringify(json)}`);

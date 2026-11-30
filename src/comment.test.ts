@@ -7,6 +7,7 @@ import {
   commentMarker,
   commentWarning,
   prCommenter,
+  pullRequestHeadSha,
   pullRequestNumber,
   restCommentApi,
   upsertComment,
@@ -76,6 +77,24 @@ describe('pullRequestNumber', () => {
   it('is undefined for a payload with no pull request', () => {
     assert.equal(pullRequestNumber('pull_request', {}), undefined);
     assert.equal(pullRequestNumber('pull_request', undefined), undefined);
+  });
+});
+
+describe('pullRequestHeadSha', () => {
+  const payload = { pull_request: { number: 7, head: { sha: 'abc123' } } };
+
+  it('reads the head commit of a pull_request or pull_request_target event', () => {
+    assert.equal(pullRequestHeadSha('pull_request', payload), 'abc123');
+    assert.equal(pullRequestHeadSha('pull_request_target', payload), 'abc123');
+  });
+
+  it('reads none outside a pull request event', () => {
+    assert.equal(pullRequestHeadSha('push', payload), undefined);
+  });
+
+  it('reads none from a payload without one', () => {
+    assert.equal(pullRequestHeadSha('pull_request', undefined), undefined);
+    assert.equal(pullRequestHeadSha('pull_request', { pull_request: { head: { sha: 5 } } }), undefined);
   });
 });
 

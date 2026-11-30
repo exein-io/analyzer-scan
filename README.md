@@ -438,6 +438,24 @@ The gate only updates a comment with its marker that a bot or someone with write
 
 A comment that fails only warns, and never fails the step: a token without `pull-requests: write`, or the read-only token of a pull request from a fork. Only the gate comments. `gate: false`, `gate: status`, and events other than a pull request don't. Set `pr-comment: 'false'` to turn the comment off, and `github-token` to comment with another token. The action also reads `pull_request_target`, but don't run a scan on it: that event runs with the base repository's secrets on code from the pull request.
 
+### The version of a scan
+
+A scan can record the version it scanned: a label, a commit and an image digest. The `label`, `commit` and `digest` inputs pass them to `analyzer scan new` as `--label`, `--commit` and `--digest`, each only when set. The flags need an Analyzer CLI release with version support, which is newer than the default `cli-version` (`v1.1.0`): v1.1.0 refuses them, and the step fails.
+
+Without `label`, a CLI with version support records the branch, or the pull request's branch on a pull request event. Without `commit`, it records the runner's `GITHUB_SHA`. On a `pull_request` event, `GITHUB_SHA` is the merge commit GitHub makes for the run, not a commit of the branch. So on `pull_request` and `pull_request_target` events, the action gives the CLI the pull request's head commit as `GITHUB_SHA` instead, the commit the gate and its comment are about. CLI v1.1.0 ignores it, so this works with the default `cli-version` too.
+
+```yaml
+- uses: exein-io/analyzer-scan@v2
+  with:
+    api-key: ${{ secrets.ANALYZER_API_KEY }}
+    gate: 'true'
+    object-key: gateway-firmware
+    scan-type: linux
+    file-path: build/firmware.tar.gz
+    label: v1.2.0
+    cli-version: <a CLI release with version support> # the default v1.1.0 doesn't take --label
+```
+
 ### How the gate decides
 
 A CVE blocks when it is at `fail-on` or above and reachable or unresolved. Reachable means exploitable. Unresolved means in triage or not classified yet. A CVE whose VEX state is `not_affected`, `resolved`, `resolved_with_pedigree` or `false_positive` is unreachable and never blocks. Neither does a CVE with no critical, high, medium or low rating. The blocking count matches a jq filter over the downloaded VEX that counts the CVEs at `fail-on` or above in none of those four states.
@@ -488,6 +506,9 @@ The SBOM, VEX and report land in the working directory as `<scan-id>-sbom.json`,
 | `scan-type` | yes, unless `scan-id` | — | `docker` or `linux`. Not with `scan-id` |
 | `file-path` | yes, unless `scan-id` | — | Path to the image. Not with `scan-id` |
 | `build-vex` | no | — | Path to the [build's CycloneDX VEX](#send-the-builds-vex), one JSON object of at most 64 MiB, sent before the image. A CVE it marks `not_affected` or `resolved` counts as unreachable. Not with `scan-id` |
+| `label` | no | — | Version label the scan records, such as `v1.2.0` or the branch. Passed to `analyzer scan new` only when set, and needs a CLI with [version support](#the-version-of-a-scan). Not with `scan-id` |
+| `commit` | no | the pull request's head on a pull request event | Commit the scan records. See [the version of a scan](#the-version-of-a-scan). Not with `scan-id` |
+| `digest` | no | — | Image digest the scan records, such as `sha256:…`. Passed to `analyzer scan new` only when set, and needs a CLI with [version support](#the-version-of-a-scan). Not with `scan-id` |
 | `cli-version` | no | `v1.1.0` | [Analyzer CLI](https://github.com/exein-io/homebrew-tools) release to run. v2 of this action needs CLI v1 |
 | `timeout` | no | `5h30m` | How long the step waits for the scan, counted from its start, such as `5h30m`, `90m` or `45s`. Read by the gate, and by `gate: status`, which waits 20m at most. `gate: false` doesn't wait. Keep it under the job's `timeout-minutes`, so the step can report the scan id |
 

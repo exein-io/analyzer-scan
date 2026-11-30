@@ -53,6 +53,19 @@ export interface Upload {
   filePath: string;
   /** The build's VEX, sent before the image. */
   buildVex?: string;
+  /**
+   * The version the scan records, from `label`, `commit` and `digest`: each passed to `scan new` as a flag only
+   * when set, since a CLI without version support refuses the flags.
+   */
+  label?: string;
+  commit?: string;
+  digest?: string;
+  /**
+   * The commit to record when `commit` is unset: the pull request's head on a pull request event, where
+   * `GITHUB_SHA` is the merge commit. Given to the CLI as `GITHUB_SHA`, which a CLI with version support
+   * reads and an older one ignores.
+   */
+  defaultCommit?: string;
 }
 
 interface Common {
@@ -85,6 +98,9 @@ export interface StatusInputs extends Common {
 
 export type Inputs = ScanInputs | GateInputs | StatusInputs;
 
+/** The version of the scan, which `scan new` records. */
+const VERSION_INPUTS = ['label', 'commit', 'digest'] as const;
+
 /** The inputs of an upload, which `gate: status` refuses. */
 const UPLOAD_INPUTS = [
   'object-id',
@@ -93,6 +109,7 @@ const UPLOAD_INPUTS = [
   'scan-type',
   'file-path',
   'build-vex',
+  ...VERSION_INPUTS,
 ] as const;
 
 /** Reads an action input, as `core.getInput` does. */
@@ -141,7 +158,13 @@ function parseObject(getInput: GetInput, mode: Mode): ObjectRef {
   );
 }
 
-function parseUpload(getInput: GetInput, mode: Mode): Upload {
+/** What the inputs default to from the event, outside the inputs themselves. */
+export interface EventDefaults {
+  /** The pull request's head commit, on a pull request event. */
+  headSha?: string;
+}
+
+function parseUpload(getInput: GetInput, mode: Mode, defaults: EventDefaults): Upload {
   const object = parseObject(getInput, mode);
   const scanType = getInput('scan-type', { required: true });
   if (!SCAN_TYPES.includes(scanType as ScanType)) {
@@ -149,11 +172,18 @@ function parseUpload(getInput: GetInput, mode: Mode): Upload {
     throw new Error(`Invalid scan-type "${scanType}". Must be one of: ${SCAN_TYPES.join(', ')}${v1}`);
   }
   const buildVex = getInput('build-vex');
+  const [label, commit, digest] = VERSION_INPUTS.map((name) => getInput(name).trim());
+  // The pull request's head is the default of commit, so an explicit commit replaces it.
+  const defaultCommit = commit ? undefined : defaults.headSha;
   return {
     object,
     scanType: scanType as ScanType,
     filePath: getInput('file-path', { required: true }),
     ...(buildVex ? { buildVex } : {}),
+    ...(label ? { label } : {}),
+    ...(commit ? { commit } : {}),
+    ...(digest ? { digest } : {}),
+    ...(defaultCommit ? { defaultCommit } : {}),
   };
 }
 
@@ -165,7 +195,7 @@ function parseFailOn(value: string): FailOn {
   return failOn as FailOn;
 }
 
-export function parseInputs(getInput: GetInput): Inputs {
+export function parseInputs(getInput: GetInput, defaults: EventDefaults = {}): Inputs {
   if (REMOVED_DOWNLOAD_INPUTS.some((name) => getInput(name).trim().toLowerCase() === 'true')) {
     throw new Error(REMOVED_DOWNLOADS_MESSAGE);
   }
@@ -198,14 +228,14 @@ export function parseInputs(getInput: GetInput): Inputs {
       timeoutSeconds: timeoutSeconds(),
     };
     if (!scanId) {
-      return { ...gate, target: parseUpload(getInput, mode) };
+      return { ...gate, target: parseUpload(getInput, mode, defaults) };
     }
     if (getInput('object-id') || getInput('object-key') || getInput('object-name')) {
       throw new Error(
         'Set object-id or object-key (with object-name) to upload an image, or scan-id to gate a scan made earlier, not both',
       );
     }
-    for (const name of ['build-vex', 'file-path', 'scan-type']) {
+    for (const name of ['build-vex', 'file-path', 'scan-type', ...VERSION_INPUTS]) {
       if (getInput(name)) {
         throw new Error(`${name} goes with the upload of an image, not with scan-id`);
       }
@@ -218,7 +248,7 @@ export function parseInputs(getInput: GetInput): Inputs {
       'scan-id names a scan made earlier, for gate: true or status, so it does not go with gate: false',
     );
   }
-  return { ...common, mode, upload: parseUpload(getInput, mode) };
+  return { ...common, mode, upload: parseUpload(getInput, mode, defaults) };
 }
 
 /** `pr-comment`: whether the gate comments on the pull request it runs for. On by default. */

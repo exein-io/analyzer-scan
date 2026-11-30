@@ -31810,6 +31810,8 @@ function parseMode(value) {
 const REMOVED_DOWNLOAD_INPUTS = ['download-report', 'download-sbom'];
 const REMOVED_DOWNLOADS_MESSAGE = "download-report and download-sbom were removed in v2: use gate: 'true' with fail-on: none, " +
     'which waits for the scan and downloads the SBOM, VEX and report without failing on CVEs';
+/** The version of the scan, which `scan new` records. */
+const VERSION_INPUTS = ['label', 'commit', 'digest'];
 /** The inputs of an upload, which `gate: status` refuses. */
 const UPLOAD_INPUTS = [
     'object-id',
@@ -31818,6 +31820,7 @@ const UPLOAD_INPUTS = [
     'scan-type',
     'file-path',
     'build-vex',
+    ...VERSION_INPUTS,
 ];
 /** `5h30m`, `90m`, `45s`: hours, minutes and seconds, in that order, each optional. In seconds. */
 function parseDuration(value) {
@@ -31857,7 +31860,7 @@ function parseObject(getInput, mode) {
         ? 'The gate needs object-id or object-key, to upload an image, or scan-id, to gate a scan made earlier'
         : 'Set object-id or object-key: the object to upload the image to');
 }
-function parseUpload(getInput, mode) {
+function parseUpload(getInput, mode, defaults) {
     const object = parseObject(getInput, mode);
     const scanType = getInput('scan-type', { required: true });
     if (!SCAN_TYPES.includes(scanType)) {
@@ -31865,11 +31868,18 @@ function parseUpload(getInput, mode) {
         throw new Error(`Invalid scan-type "${scanType}". Must be one of: ${SCAN_TYPES.join(', ')}${v1}`);
     }
     const buildVex = getInput('build-vex');
+    const [label, commit, digest] = VERSION_INPUTS.map((name) => getInput(name).trim());
+    // The pull request's head is the default of commit, so an explicit commit replaces it.
+    const defaultCommit = commit ? undefined : defaults.headSha;
     return {
         object,
         scanType: scanType,
         filePath: getInput('file-path', { required: true }),
         ...(buildVex ? { buildVex } : {}),
+        ...(label ? { label } : {}),
+        ...(commit ? { commit } : {}),
+        ...(digest ? { digest } : {}),
+        ...(defaultCommit ? { defaultCommit } : {}),
     };
 }
 function parseFailOn(value) {
@@ -31879,7 +31889,7 @@ function parseFailOn(value) {
     }
     return failOn;
 }
-function parseInputs(getInput) {
+function parseInputs(getInput, defaults = {}) {
     if (REMOVED_DOWNLOAD_INPUTS.some((name) => getInput(name).trim().toLowerCase() === 'true')) {
         throw new Error(REMOVED_DOWNLOADS_MESSAGE);
     }
@@ -31910,12 +31920,12 @@ function parseInputs(getInput) {
             timeoutSeconds: timeoutSeconds(),
         };
         if (!scanId) {
-            return { ...gate, target: parseUpload(getInput, mode) };
+            return { ...gate, target: parseUpload(getInput, mode, defaults) };
         }
         if (getInput('object-id') || getInput('object-key') || getInput('object-name')) {
             throw new Error('Set object-id or object-key (with object-name) to upload an image, or scan-id to gate a scan made earlier, not both');
         }
-        for (const name of ['build-vex', 'file-path', 'scan-type']) {
+        for (const name of ['build-vex', 'file-path', 'scan-type', ...VERSION_INPUTS]) {
             if (getInput(name)) {
                 throw new Error(`${name} goes with the upload of an image, not with scan-id`);
             }
@@ -31925,7 +31935,7 @@ function parseInputs(getInput) {
     if (scanId) {
         throw new Error('scan-id names a scan made earlier, for gate: true or status, so it does not go with gate: false');
     }
-    return { ...common, mode, upload: parseUpload(getInput, mode) };
+    return { ...common, mode, upload: parseUpload(getInput, mode, defaults) };
 }
 /** `pr-comment`: whether the gate comments on the pull request it runs for. On by default. */
 function parsePrComment(getInput) {
@@ -32071,11 +32081,16 @@ function scanNewArgs(upload) {
         '--type',
         upload.scanType,
         ...(upload.buildVex ? ['--vex', external_path_namespaceObject.resolve(upload.buildVex)] : []),
+        ...(upload.label ? ['--label', upload.label] : []),
+        ...(upload.commit ? ['--commit', upload.commit] : []),
+        ...(upload.digest ? ['--digest', upload.digest] : []),
     ];
 }
 /** `analyzer scan new`: uploads the image, which starts a scan. The runner stops it after `timeoutSeconds`. */
 async function scanNew(cli, env, upload, timeoutSeconds) {
-    const { json } = await run(cli, env, scanNewArgs(upload), [EXIT_DONE], timeoutSeconds);
+    // A CLI with version support reads the commit from GITHUB_SHA; v1.1.0 ignores it.
+    const newEnv = upload.defaultCommit ? { ...env, GITHUB_SHA: upload.defaultCommit } : env;
+    const { json } = await run(cli, newEnv, scanNewArgs(upload), [EXIT_DONE], timeoutSeconds);
     const scan = json;
     if (typeof scan.id !== 'string') {
         throw new CliError(EXIT_DONE, `analyzer scan new printed no scan id: ${JSON.stringify(json)}`);
@@ -32214,6 +32229,15 @@ function pullRequestNumber(eventName, payload) {
     const number = payload?.pull_request?.number;
     return typeof number === 'number' ? number : undefined;
 }
+/** The head commit of the pull request of the event, or undefined outside a pull request event. */
+function pullRequestHeadSha(eventName, payload) {
+    if (!PR_EVENTS.includes(eventName)) {
+        return undefined;
+    }
+    const sha = payload?.pull_request?.head
+        ?.sha;
+    return typeof sha === 'string' && sha ? sha : undefined;
+}
 /** The marker first, so the comment is found again; the body cut to what GitHub takes. */
 function commentBody(key, body, footer) {
     const head = `${commentMarker(key)}\n`;
@@ -32332,8 +32356,7 @@ function prCommenter({ enabled, payload, env, getInput, log, setSecret, fetch, }
         ...(fetch ? { fetch } : {}),
     });
     const { GITHUB_SERVER_URL, GITHUB_RUN_ID } = env;
-    const sha = payload?.pull_request?.head
-        ?.sha;
+    const sha = pullRequestHeadSha(env.GITHUB_EVENT_NAME, payload);
     const run = GITHUB_SERVER_URL && GITHUB_RUN_ID
         ? `[run ${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${repository}/actions/runs/${GITHUB_RUN_ID})`
         : 'the latest run';
@@ -32624,13 +32647,16 @@ function readEventPayload() {
 }
 async function main() {
     try {
-        const inputs = parseInputs(getInput);
+        const payload = readEventPayload();
+        const inputs = parseInputs(getInput, {
+            headSha: pullRequestHeadSha(process.env.GITHUB_EVENT_NAME, payload),
+        });
         setSecret(inputs.apiKey);
         // Only the gate comments, so only the gate reads pr-comment and github-token.
         const prComment = inputs.mode === 'gate'
             ? prCommenter({
                 enabled: parsePrComment(getInput),
-                payload: readEventPayload(),
+                payload,
                 env: process.env,
                 getInput: getInput,
                 log: core_namespaceObject,

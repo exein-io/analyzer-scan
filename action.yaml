@@ -40,6 +40,17 @@ inputs:
     description: 'Path to the CycloneDX VEX of the build, one JSON object of at most 64 MiB, sent before the image. A CVE it marks not_affected or resolved counts as unreachable. Not with scan-id'
     required: false
 
+  # Version of the scan
+  label:
+    description: 'Version label the scan records, such as v1.2.0 or the branch. Passed to analyzer scan new only when set; needs a CLI with version support, which the default v1.1.0 is not. Not with scan-id'
+    required: false
+  commit:
+    description: "Commit the scan records. On a pull_request or pull_request_target event, defaults to the pull request's head commit, given to the CLI as GITHUB_SHA, which a CLI with version support reads and v1.1.0 ignores. Otherwise the CLI reads the runner's GITHUB_SHA. Passed as --commit only when set, which needs a CLI with version support. Not with scan-id"
+    required: false
+  digest:
+    description: 'Image digest the scan records, such as sha256:... Passed to analyzer scan new only when set; needs a CLI with version support. Not with scan-id'
+    required: false
+
   # CLI
   cli-version:
     description: 'Analyzer CLI release to run. Defaults to v1.1.0, the release this major of the action is built for'

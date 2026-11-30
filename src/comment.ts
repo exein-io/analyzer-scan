@@ -58,6 +58,16 @@ export function pullRequestNumber(eventName: string | undefined, payload: unknow
   return typeof number === 'number' ? number : undefined;
 }
 
+/** The head commit of the pull request of the event, or undefined outside a pull request event. */
+export function pullRequestHeadSha(eventName: string | undefined, payload: unknown): string | undefined {
+  if (!PR_EVENTS.includes(eventName as (typeof PR_EVENTS)[number])) {
+    return undefined;
+  }
+  const sha = (payload as { pull_request?: { head?: { sha?: unknown } } } | undefined)?.pull_request?.head
+    ?.sha;
+  return typeof sha === 'string' && sha ? sha : undefined;
+}
+
 /** The marker first, so the comment is found again; the body cut to what GitHub takes. */
 export function commentBody(key: string, body: string, footer?: string): string {
   const head = `${commentMarker(key)}\n`;
@@ -232,8 +242,7 @@ export function prCommenter({
     ...(fetch ? { fetch } : {}),
   });
   const { GITHUB_SERVER_URL, GITHUB_RUN_ID } = env;
-  const sha = (payload as { pull_request?: { head?: { sha?: string } } } | undefined)?.pull_request?.head
-    ?.sha;
+  const sha = pullRequestHeadSha(env.GITHUB_EVENT_NAME, payload);
   const run =
     GITHUB_SERVER_URL && GITHUB_RUN_ID
       ? `[run ${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${repository}/actions/runs/${GITHUB_RUN_ID})`

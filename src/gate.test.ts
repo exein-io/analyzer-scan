@@ -311,6 +311,38 @@ describe('gate: true', () => {
     });
   });
 
+  describe('the version of the scan', () => {
+    it('passes label, commit and digest to scan new as flags', async () => {
+      const r = await run(
+        gate({ target: { ...BY_ID, label: 'v1.2.0', commit: 'abc123', digest: 'sha256:00' } }),
+      );
+      assert.deepEqual(r.calls[0].args.slice(-8), [
+        '--label',
+        'v1.2.0',
+        '--commit',
+        'abc123',
+        '--digest',
+        'sha256:00',
+        '--format',
+        'json',
+      ]);
+      assert.equal(r.calls[0].env.GITHUB_SHA, undefined);
+    });
+
+    it("passes the pull request's head as GITHUB_SHA to scan new only, with no flag", async () => {
+      const r = await run(gate({ target: { ...BY_ID, defaultCommit: 'head123' } }));
+      assert.equal(r.calls[0].env.GITHUB_SHA, 'head123');
+      assert.ok(!r.calls[0].args.includes('--commit'));
+      assert.equal(r.calls[1].env.GITHUB_SHA, undefined);
+    });
+
+    it('does the same for gate: false', async () => {
+      const r = await run(scan({ upload: { ...BY_ID, label: 'main', defaultCommit: 'head123' } }));
+      assert.equal(r.calls[0].env.GITHUB_SHA, 'head123');
+      assert.deepEqual(r.calls[0].args.slice(-4), ['--label', 'main', '--format', 'json']);
+    });
+  });
+
   describe('an api-url in the /api/v2 form', () => {
     let r: Run;
     before(async () => {

@@ -2,7 +2,7 @@ import * as core from '@actions/core';
 import * as fs from 'fs';
 import { spawnCli } from './analyzer.js';
 import { installAnalyzerCli } from './cli.js';
-import { prCommenter } from './comment.js';
+import { prCommenter, pullRequestHeadSha } from './comment.js';
 import { runMode, type Deps } from './gate.js';
 import { parseInputs, parsePrComment } from './inputs.js';
 
@@ -20,14 +20,17 @@ function readEventPayload(): unknown {
 
 async function main() {
   try {
-    const inputs = parseInputs(core.getInput);
+    const payload = readEventPayload();
+    const inputs = parseInputs(core.getInput, {
+      headSha: pullRequestHeadSha(process.env.GITHUB_EVENT_NAME, payload),
+    });
     core.setSecret(inputs.apiKey);
     // Only the gate comments, so only the gate reads pr-comment and github-token.
     const prComment =
       inputs.mode === 'gate'
         ? prCommenter({
             enabled: parsePrComment(core.getInput),
-            payload: readEventPayload(),
+            payload,
             env: process.env,
             getInput: core.getInput,
             log: core,

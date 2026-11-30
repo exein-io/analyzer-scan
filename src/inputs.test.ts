@@ -306,11 +306,65 @@ describe('parseInputs', () => {
       );
     });
 
+    for (const name of ['label', 'commit', 'digest']) {
+      it(`refuses ${name} with scan-id, which has nothing to upload`, () => {
+        assert.throws(
+          () => parseInputs(inputs({ ...CONNECTION, gate: 'true', 'scan-id': 's', [name]: 'x' })),
+          new RegExp(`${name} goes with the upload of an image, not with scan-id`),
+        );
+      });
+    }
+
+    it('takes no default commit with scan-id', () => {
+      const parsed = parseInputs(inputs({ ...CONNECTION, gate: 'true', 'scan-id': 's' }), { headSha: 'abc' });
+      assert.deepEqual(parsed.mode === 'gate' && parsed.target, { scanId: 's' });
+    });
+
     it('refuses a scan type with scan-id, which has nothing to upload', () => {
       assert.throws(
         () => parseInputs(inputs({ ...CONNECTION, gate: 'true', 'scan-id': 's', 'scan-type': 'linux' })),
         /scan-type goes with the upload of an image, not with scan-id/,
       );
+    });
+  });
+
+  describe('the version of the scan', () => {
+    const upload = (values: Record<string, string>, headSha?: string) => {
+      const parsed = parseInputs(inputs(values), headSha ? { headSha } : {});
+      assert.ok(parsed.mode === 'gate' && 'object' in parsed.target);
+      return parsed.target;
+    };
+
+    it('reads label, commit and digest, trimmed', () => {
+      const target = upload({ ...GATE, label: ' v1.2.0 ', commit: 'abc123', digest: 'sha256:00' });
+      assert.deepEqual(
+        [target.label, target.commit, target.digest, target.defaultCommit],
+        ['v1.2.0', 'abc123', 'sha256:00', undefined],
+      );
+    });
+
+    it('leaves each one out when unset', () => {
+      assert.deepEqual(upload(GATE), {
+        object: { key: 'gateway' },
+        scanType: 'linux',
+        filePath: 'image.tar',
+      });
+    });
+
+    it("defaults the commit to the pull request's head, as GITHUB_SHA, not as a flag", () => {
+      const target = upload(GATE, 'head123');
+      assert.deepEqual([target.commit, target.defaultCommit], [undefined, 'head123']);
+    });
+
+    it("takes a commit that is set over the pull request's head", () => {
+      const target = upload({ ...GATE, commit: 'abc123' }, 'head123');
+      assert.deepEqual([target.commit, target.defaultCommit], ['abc123', undefined]);
+    });
+
+    it('reads them for gate: false too', () => {
+      const parsed = parseInputs(inputs({ ...SCAN, label: 'main' }), { headSha: 'head123' });
+      assert.ok(parsed.mode === 'scan');
+      assert.deepEqual([parsed.upload.label, parsed.upload.defaultCommit], ['main', 'head123']);
     });
   });
 
@@ -388,7 +442,17 @@ describe('parseInputs', () => {
       assert.equal(parseInputs(inputs({ ...STATUS, 'fail-on': 'off' })).mode, 'status');
     });
 
-    for (const name of ['object-id', 'object-key', 'object-name', 'scan-type', 'file-path', 'build-vex']) {
+    for (const name of [
+      'object-id',
+      'object-key',
+      'object-name',
+      'scan-type',
+      'file-path',
+      'build-vex',
+      'label',
+      'commit',
+      'digest',
+    ]) {
       it(`refuses ${name}`, () => {
         assert.throws(
           () => parseInputs(inputs({ ...STATUS, [name]: 'x' })),
