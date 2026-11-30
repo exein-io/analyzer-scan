@@ -6,6 +6,7 @@ import {
   commentBody,
   commentMarker,
   commentWarning,
+  prCommenter,
   pullRequestNumber,
   restCommentApi,
   upsertComment,
@@ -262,5 +263,71 @@ describe('restCommentApi', () => {
       (err: unknown) =>
         err instanceof GitHubApiError && err.status === 403 && /Resource not accessible/.test(err.message),
     );
+  });
+});
+
+describe('prCommenter', () => {
+  const HEAD = 'abcdef0123456789';
+  const payload = { pull_request: { number: 7, head: { sha: HEAD } } };
+  const env = {
+    GITHUB_EVENT_NAME: 'pull_request',
+    GITHUB_REPOSITORY: 'acme/fw',
+    GITHUB_API_URL: 'https://api.github.com',
+    GITHUB_SERVER_URL: 'https://github.com',
+    GITHUB_RUN_ID: '42',
+  };
+
+  function context(over: Partial<Parameters<typeof prCommenter>[0]> = {}) {
+    const infos: string[] = [];
+    const warnings: string[] = [];
+    const secrets: string[] = [];
+    const requests: { method: string; url: string; body?: { body: string } }[] = [];
+    const doFetch = (async (url: string, init: RequestInit) => {
+      const method = init.method ?? 'GET';
+      requests.push({ method, url, ...(init.body ? { body: JSON.parse(init.body as string) } : {}) });
+      const json = url.endsWith('/pulls/7') ? { head: { sha: HEAD } } : method === 'GET' ? [] : {};
+      return new Response(JSON.stringify(json), { status: 200 });
+    }) as typeof fetch;
+    const ctx = {
+      enabled: true,
+      payload,
+      env,
+      getInput: (name: string) => (name === 'github-token' ? 't0k' : ''),
+      log: { info: (m: string) => infos.push(m), warning: (m: string) => warnings.push(m) },
+      setSecret: (s: string) => secrets.push(s),
+      fetch: doFetch,
+      ...over,
+    };
+    return { ctx, infos, warnings, secrets, requests };
+  }
+
+  it('comments on the pull request, with the run and the head commit in the footer', async () => {
+    const { ctx, infos, secrets, requests } = context();
+    const comment = prCommenter(ctx);
+    assert.ok(comment);
+    await comment('gateway-firmware', 'result');
+    const post = requests.find((r) => r.method === 'POST');
+    assert.equal(post?.url, 'https://api.github.com/repos/acme/fw/issues/7/comments');
+    assert.match(post?.body?.body ?? '', /^<!-- exein-analyzer-scan:gateway-firmware -->\nresult\n/);
+    assert.match(
+      post?.body?.body ?? '',
+      /From \[run 42\]\(https:\/\/github\.com\/acme\/fw\/actions\/runs\/42\) on abcdef0\./,
+    );
+    assert.deepEqual(secrets, ['t0k']);
+    assert.deepEqual(infos, ['Comment on pull request #7 created']);
+  });
+
+  it('does not comment with pr-comment false', () => {
+    assert.equal(prCommenter(context({ enabled: false }).ctx), undefined);
+  });
+
+  it('does not comment outside a pull request event', () => {
+    assert.equal(prCommenter(context({ env: { ...env, GITHUB_EVENT_NAME: 'push' } }).ctx), undefined);
+  });
+
+  it('warns and does not comment without a token', () => {
+    const { ctx, warnings } = context({ getInput: () => '' });
+    assert.equal(prCommenter(ctx), undefined);
+    assert.deepEqual(warnings, ['No github-token, so the gate does not comment on the pull request']);
   });
 });

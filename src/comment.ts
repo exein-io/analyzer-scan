@@ -3,6 +3,9 @@
  * updated on each run. Posted with the workflow's own token, by GitHub's REST API.
  */
 
+import type { Deps, Logger } from './gate.js';
+import type { GetInput } from './inputs.js';
+
 /** The events whose payload names a pull request to comment on. */
 export const PR_EVENTS = ['pull_request', 'pull_request_target'] as const;
 
@@ -186,4 +189,66 @@ export function commentWarning(err: unknown): string {
       ? ". The token needs the pull-requests: write permission; a pull request from a fork gets a read-only token. Set pr-comment: 'false' to turn the comment off"
       : '';
   return `Could not comment on the pull request: ${message}${hint}`;
+}
+
+/** What the comment reads from the step: `@actions/core` and the runner's environment, so tests replace them. */
+export interface PrCommenterContext {
+  /** `pr-comment`. */
+  enabled: boolean;
+  /** The event payload, from `GITHUB_EVENT_PATH`. */
+  payload: unknown;
+  env: NodeJS.ProcessEnv;
+  getInput: GetInput;
+  log: Logger;
+  setSecret(secret: string): void;
+  fetch?: typeof fetch;
+}
+
+/** The comment on the pull request of the event, or undefined when there is none to post. */
+export function prCommenter({
+  enabled,
+  payload,
+  env,
+  getInput,
+  log,
+  setSecret,
+  fetch,
+}: PrCommenterContext): Deps['prComment'] {
+  const prNumber = pullRequestNumber(env.GITHUB_EVENT_NAME, payload);
+  if (!enabled || prNumber === undefined) {
+    return undefined;
+  }
+  const token = getInput('github-token');
+  const repository = env.GITHUB_REPOSITORY;
+  if (!token || !repository) {
+    log.warning('No github-token, so the gate does not comment on the pull request');
+    return undefined;
+  }
+  setSecret(token);
+  const api = restCommentApi({
+    apiUrl: env.GITHUB_API_URL || 'https://api.github.com',
+    repository,
+    token,
+    ...(fetch ? { fetch } : {}),
+  });
+  const { GITHUB_SERVER_URL, GITHUB_RUN_ID } = env;
+  const sha = (payload as { pull_request?: { head?: { sha?: string } } } | undefined)?.pull_request?.head
+    ?.sha;
+  const run =
+    GITHUB_SERVER_URL && GITHUB_RUN_ID
+      ? `[run ${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${repository}/actions/runs/${GITHUB_RUN_ID})`
+      : 'the latest run';
+  const footer = `<sub>From ${run}${sha ? ` on ${sha.slice(0, 7)}` : ''}. Updated on each run.</sub>`;
+  return async (key, body) => {
+    try {
+      const done = await upsertComment(api, prNumber, key, commentBody(key, body, footer), sha);
+      log.info(
+        done === 'skipped'
+          ? `Pull request #${prNumber} moved on from ${sha}, so the gate leaves its comment to the newer run`
+          : `Comment on pull request #${prNumber} ${done}`,
+      );
+    } catch (err) {
+      log.warning(commentWarning(err));
+    }
+  };
 }

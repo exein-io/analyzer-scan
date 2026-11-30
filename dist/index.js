@@ -32312,6 +32312,44 @@ function commentWarning(err) {
         : '';
     return `Could not comment on the pull request: ${message}${hint}`;
 }
+/** The comment on the pull request of the event, or undefined when there is none to post. */
+function prCommenter({ enabled, payload, env, getInput, log, setSecret, fetch, }) {
+    const prNumber = pullRequestNumber(env.GITHUB_EVENT_NAME, payload);
+    if (!enabled || prNumber === undefined) {
+        return undefined;
+    }
+    const token = getInput('github-token');
+    const repository = env.GITHUB_REPOSITORY;
+    if (!token || !repository) {
+        log.warning('No github-token, so the gate does not comment on the pull request');
+        return undefined;
+    }
+    setSecret(token);
+    const api = restCommentApi({
+        apiUrl: env.GITHUB_API_URL || 'https://api.github.com',
+        repository,
+        token,
+        ...(fetch ? { fetch } : {}),
+    });
+    const { GITHUB_SERVER_URL, GITHUB_RUN_ID } = env;
+    const sha = payload?.pull_request?.head
+        ?.sha;
+    const run = GITHUB_SERVER_URL && GITHUB_RUN_ID
+        ? `[run ${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${repository}/actions/runs/${GITHUB_RUN_ID})`
+        : 'the latest run';
+    const footer = `<sub>From ${run}${sha ? ` on ${sha.slice(0, 7)}` : ''}. Updated on each run.</sub>`;
+    return async (key, body) => {
+        try {
+            const done = await upsertComment(api, prNumber, key, commentBody(key, body, footer), sha);
+            log.info(done === 'skipped'
+                ? `Pull request #${prNumber} moved on from ${sha}, so the gate leaves its comment to the newer run`
+                : `Comment on pull request #${prNumber} ${done}`);
+        }
+        catch (err) {
+            log.warning(commentWarning(err));
+        }
+    };
+}
 
 ;// CONCATENATED MODULE: ./src/gate.ts
 
@@ -32584,50 +32622,21 @@ function readEventPayload() {
         return undefined;
     }
 }
-/** The comment on the pull request of the event, or undefined when there is none to post. */
-function prCommenter(enabled) {
-    const payload = readEventPayload();
-    const prNumber = pullRequestNumber(process.env.GITHUB_EVENT_NAME, payload);
-    if (!enabled || prNumber === undefined) {
-        return undefined;
-    }
-    const token = getInput('github-token');
-    const repository = process.env.GITHUB_REPOSITORY;
-    if (!token || !repository) {
-        warning('No github-token, so the gate does not comment on the pull request');
-        return undefined;
-    }
-    setSecret(token);
-    const api = restCommentApi({
-        apiUrl: process.env.GITHUB_API_URL || 'https://api.github.com',
-        repository,
-        token,
-    });
-    const { GITHUB_SERVER_URL, GITHUB_RUN_ID } = process.env;
-    const sha = payload?.pull_request?.head
-        ?.sha;
-    const run = GITHUB_SERVER_URL && GITHUB_RUN_ID
-        ? `[run ${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${repository}/actions/runs/${GITHUB_RUN_ID})`
-        : 'the latest run';
-    const footer = `<sub>From ${run}${sha ? ` on ${sha.slice(0, 7)}` : ''}. Updated on each run.</sub>`;
-    return async (key, body) => {
-        try {
-            const done = await upsertComment(api, prNumber, key, commentBody(key, body, footer), sha);
-            info(done === 'skipped'
-                ? `Pull request #${prNumber} moved on from ${sha}, so the gate leaves its comment to the newer run`
-                : `Comment on pull request #${prNumber} ${done}`);
-        }
-        catch (err) {
-            warning(commentWarning(err));
-        }
-    };
-}
 async function main() {
     try {
         const inputs = parseInputs(getInput);
         setSecret(inputs.apiKey);
         // Only the gate comments, so only the gate reads pr-comment and github-token.
-        const prComment = inputs.mode === 'gate' ? prCommenter(parsePrComment(getInput)) : undefined;
+        const prComment = inputs.mode === 'gate'
+            ? prCommenter({
+                enabled: parsePrComment(getInput),
+                payload: readEventPayload(),
+                env: process.env,
+                getInput: getInput,
+                log: core_namespaceObject,
+                setSecret: setSecret,
+            })
+            : undefined;
         const analyzerPath = installAnalyzerCli(inputs.cliVersion, inputs.apiKey, inputs.apiUrl, info);
         const deps = {
             cli: spawnCli(analyzerPath, info),
