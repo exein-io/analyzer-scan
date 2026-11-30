@@ -32244,7 +32244,12 @@ function commentBody(key, body, footer) {
     const tail = footer ? `\n${footer}\n` : '';
     const room = MAX_COMMENT_LENGTH - head.length - tail.length;
     const cut = '\n\n(cut to fit a comment: the job summary has it all)\n';
-    const text = body.length > room ? body.slice(0, room - cut.length) + cut : body;
+    let end = room - cut.length;
+    // Never between the two halves of a surrogate pair, which would leave a lone surrogate in the comment.
+    if (/[\uD800-\uDBFF]/.test(body.charAt(end - 1))) {
+        end--;
+    }
+    const text = body.length > room ? body.slice(0, end) + cut : body;
     return head + text + tail;
 }
 /**
@@ -32344,8 +32349,12 @@ function prCommenter({ enabled, payload, env, getInput, log, setSecret, fetch, }
     }
     const token = getInput('github-token');
     const repository = env.GITHUB_REPOSITORY;
-    if (!token || !repository) {
+    if (!token) {
         log.warning('No github-token, so the gate does not comment on the pull request');
+        return undefined;
+    }
+    if (!repository) {
+        log.warning('No GITHUB_REPOSITORY, so the gate does not comment on the pull request');
         return undefined;
     }
     setSecret(token);
@@ -32501,10 +32510,13 @@ async function runGate(inputs, deps) {
         return report;
     }
     catch (err) {
+        // The job summary first: the comment's API calls can take a while, and a job near its own timeout
+        // must still get the error, which after a timeout says how to gate the scan later.
+        await deps.writeSummary(renderErrorSummary(errorMessage(err), link));
         if (key) {
             await deps.prComment?.(key, renderErrorSummary(errorMessage(err), link, key));
         }
-        return fail(err, deps, link);
+        throw err;
     }
 }
 /**
@@ -32537,6 +32549,13 @@ const SEVERITY_ROWS = [...FAIL_ON_SEVERITIES, 'unknown'];
 function capitalize(s) {
     return s.charAt(0).toUpperCase() + s.slice(1);
 }
+/** `s` as Markdown inline code, fenced with more backticks than any run in it, so a backtick can't end it. */
+function codeSpan(s) {
+    const longest = Math.max(0, ...(s.match(/`+/g) ?? []).map((run) => run.length));
+    const fence = '`'.repeat(longest + 1);
+    const pad = longest > 0 ? ' ' : '';
+    return `${fence}${pad}${s}${pad}${fence}`;
+}
 /** The fix-now count of the report: from its counts, else the gate's top-level total; none when the server sends none. */
 function reportFixNow(report) {
     const counts = report['cve-counts'];
@@ -32552,7 +32571,7 @@ function renderSummary(report, object) {
     const failOn = report['fail-on'];
     const counts = report['cve-counts'];
     const lines = [
-        `## Exein Analyzer release gate: ${report.passed ? 'passed' : 'failed'}${object ? ` for \`${object}\`` : ''}`,
+        `## Exein Analyzer release gate: ${report.passed ? 'passed' : 'failed'}${object ? ` for ${codeSpan(object)}` : ''}`,
         '',
     ];
     if (failOn === 'none') {
@@ -32626,7 +32645,7 @@ function renderStatusSummary(scan) {
 /** The summary of a step with no result. With `object`, the comment on the pull request. */
 function renderErrorSummary(message, link, object) {
     return [
-        `## Exein Analyzer: error${object ? ` for \`${object}\`` : ''}`,
+        `## Exein Analyzer: error${object ? ` for ${codeSpan(object)}` : ''}`,
         '',
         message,
         ...(link ? ['', `[The scan](${link})`] : []),

@@ -141,6 +141,8 @@ interface Run {
   failed: string[];
   /** The comments on the pull request, by object. */
   comments: { key: string; body: string }[];
+  /** The summaries and comments, in the order they were written. */
+  writes: ('summary' | 'comment')[];
   result?: GateReport | NewScan | ScanStatus;
   error?: Error;
 }
@@ -160,6 +162,7 @@ async function run(
     warnings: [],
     failed: [],
     comments: [],
+    writes: [],
   };
   const cli: CliRunner = async (call) => {
     r.calls.push(call);
@@ -177,11 +180,17 @@ async function run(
     cli,
     log: { info: (m) => r.infos.push(m), warning: (m) => r.warnings.push(m) },
     setOutput: (name, value) => r.outputs.set(name, value),
-    writeSummary: async (md) => void r.summaries.push(md),
+    writeSummary: async (md) => {
+      r.summaries.push(md);
+      r.writes.push('summary');
+    },
     outDir: OUT_DIR,
     now: () => clock,
     setFailed: (message) => r.failed.push(message),
-    prComment: async (key, body) => void r.comments.push({ key, body }),
+    prComment: async (key, body) => {
+      r.comments.push({ key, body });
+      r.writes.push('comment');
+    },
   };
   try {
     r.result = await runMode(inputs, deps);
@@ -767,6 +776,20 @@ describe('the pull request comment', () => {
     assert.deepEqual(r.comments, [
       { key: 'gateway-firmware', body: renderErrorSummary(error, SCAN_URL, 'gateway-firmware') },
     ]);
+  });
+
+  it('writes the error summary before it comments, so a slow comment cannot hold it back', async () => {
+    const r = await run(gate(), { gate: noResult('the timeout ran out') });
+    assert.deepEqual(r.writes, ['summary', 'comment']);
+  });
+
+  it('fences an object key with a backtick so the heading stays code', () => {
+    assert.ok(
+      renderSummary(report(), 'a`b').startsWith('## Exein Analyzer release gate: passed for `` a`b ``\n'),
+    );
+    assert.ok(
+      renderErrorSummary('x', undefined, 'a`b').startsWith('## Exein Analyzer: error for `` a`b ``\n'),
+    );
   });
 
   it('does not comment the error of a scan made earlier, whose object is not known', async () => {

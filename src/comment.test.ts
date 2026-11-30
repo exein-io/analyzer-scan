@@ -112,6 +112,16 @@ describe('commentBody', () => {
     assert.ok(body.startsWith(commentMarker('gw')));
     assert.ok(body.endsWith('the job summary has it all)\n\nfooter\n'));
   });
+
+  it('does not cut a body between the halves of a surrogate pair', () => {
+    const head = commentMarker('gw').length + 1;
+    const cut = '\n\n(cut to fit a comment: the job summary has it all)\n';
+    // The cut falls right after the high surrogate of the first emoji at the end of the room.
+    const end = MAX_COMMENT_LENGTH - head - cut.length;
+    const body = commentBody('gw', 'x'.repeat(end - 1) + '\u{1F600}'.repeat(10));
+    assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(body));
+    assert.ok(body.length <= MAX_COMMENT_LENGTH);
+  });
 });
 
 describe('upsertComment', () => {
@@ -348,5 +358,11 @@ describe('prCommenter', () => {
     const { ctx, warnings } = context({ getInput: () => '' });
     assert.equal(prCommenter(ctx), undefined);
     assert.deepEqual(warnings, ['No github-token, so the gate does not comment on the pull request']);
+  });
+
+  it('warns that GITHUB_REPOSITORY is missing, not the token', () => {
+    const { ctx, warnings } = context({ env: { ...env, GITHUB_REPOSITORY: '' } });
+    assert.equal(prCommenter(ctx), undefined);
+    assert.deepEqual(warnings, ['No GITHUB_REPOSITORY, so the gate does not comment on the pull request']);
   });
 });

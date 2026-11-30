@@ -74,7 +74,12 @@ export function commentBody(key: string, body: string, footer?: string): string 
   const tail = footer ? `\n${footer}\n` : '';
   const room = MAX_COMMENT_LENGTH - head.length - tail.length;
   const cut = '\n\n(cut to fit a comment: the job summary has it all)\n';
-  const text = body.length > room ? body.slice(0, room - cut.length) + cut : body;
+  let end = room - cut.length;
+  // Never between the two halves of a surrogate pair, which would leave a lone surrogate in the comment.
+  if (/[\uD800-\uDBFF]/.test(body.charAt(end - 1))) {
+    end--;
+  }
+  const text = body.length > room ? body.slice(0, end) + cut : body;
   return head + text + tail;
 }
 
@@ -230,8 +235,12 @@ export function prCommenter({
   }
   const token = getInput('github-token');
   const repository = env.GITHUB_REPOSITORY;
-  if (!token || !repository) {
+  if (!token) {
     log.warning('No github-token, so the gate does not comment on the pull request');
+    return undefined;
+  }
+  if (!repository) {
+    log.warning('No GITHUB_REPOSITORY, so the gate does not comment on the pull request');
     return undefined;
   }
   setSecret(token);

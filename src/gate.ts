@@ -175,10 +175,13 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
     await deps.prComment?.(key, renderSummary(report, key));
     return report;
   } catch (err) {
+    // The job summary first: the comment's API calls can take a while, and a job near its own timeout
+    // must still get the error, which after a timeout says how to gate the scan later.
+    await deps.writeSummary(renderErrorSummary(errorMessage(err), link));
     if (key) {
       await deps.prComment?.(key, renderErrorSummary(errorMessage(err), link, key));
     }
-    return fail(err, deps, link);
+    throw err;
   }
 }
 
@@ -222,6 +225,14 @@ function capitalize(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
+/** `s` as Markdown inline code, fenced with more backticks than any run in it, so a backtick can't end it. */
+function codeSpan(s: string): string {
+  const longest = Math.max(0, ...(s.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = '`'.repeat(longest + 1);
+  const pad = longest > 0 ? ' ' : '';
+  return `${fence}${pad}${s}${pad}${fence}`;
+}
+
 /** The fix-now count of the report: from its counts, else the gate's top-level total; none when the server sends none. */
 export function reportFixNow(report: GateReport): FixNow | undefined {
   const counts = report['cve-counts'];
@@ -240,7 +251,7 @@ export function renderSummary(report: GateReport, object?: string): string {
   const failOn = report['fail-on'];
   const counts = report['cve-counts'];
   const lines = [
-    `## Exein Analyzer release gate: ${report.passed ? 'passed' : 'failed'}${object ? ` for \`${object}\`` : ''}`,
+    `## Exein Analyzer release gate: ${report.passed ? 'passed' : 'failed'}${object ? ` for ${codeSpan(object)}` : ''}`,
     '',
   ];
   if (failOn === 'none') {
@@ -329,7 +340,7 @@ export function renderStatusSummary(scan: ScanStatus): string {
 /** The summary of a step with no result. With `object`, the comment on the pull request. */
 export function renderErrorSummary(message: string, link?: string, object?: string): string {
   return [
-    `## Exein Analyzer: error${object ? ` for \`${object}\`` : ''}`,
+    `## Exein Analyzer: error${object ? ` for ${codeSpan(object)}` : ''}`,
     '',
     message,
     ...(link ? ['', `[The scan](${link})`] : []),
