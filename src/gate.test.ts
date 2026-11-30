@@ -454,6 +454,7 @@ describe('gate: true', () => {
       });
       assert.deepEqual(r.failed, [failure]);
       assert.equal(r.outputs.get('blocking'), '2');
+      assert.equal(r.outputs.get('fix-now'), '2');
       for (const md of [r.summaries[0], r.comments[0].body]) {
         assert.ok(md.includes('Fix now: **2** CVEs are reachable and dangerous'));
         assert.ok(md.includes(': 2 high.'));
@@ -468,6 +469,32 @@ describe('gate: true', () => {
       assert.equal(r.outputs.get('scan-status'), undefined);
       assert.equal(r.outputs.get('scan-id'), SCAN_ID);
       assert.deepEqual(r.summaries, [renderErrorSummary(error, SCAN_URL)]);
+    });
+  });
+
+  describe('the fix-now output', () => {
+    it('is the fix-now total of the counts, at any fail-on', async () => {
+      const r = await run(gate(), {
+        gate: done(report({ 'cve-counts': counts({ 'fix-now': { total: 3, high: 3 } }) })),
+      });
+      assert.equal(r.outputs.get('fix-now'), '3');
+    });
+
+    it('reads the snake-case fix_now too', async () => {
+      const r = await run(gate(), { gate: done(report({ 'cve-counts': counts({ fix_now: 0 }) })) });
+      assert.equal(r.outputs.get('fix-now'), '0');
+    });
+
+    it("falls back to the gate's top-level fix-now", async () => {
+      const r = await run(gate(), { gate: done(report({ 'fix-now': 4 })) });
+      assert.equal(r.outputs.get('fix-now'), '4');
+    });
+
+    it('is not set when the server sends no fix-now count', async () => {
+      const r = await run(gate(), {
+        gate: done(report({ 'fix-now': null, 'cve-counts': counts({ 'fix-now': null }) })),
+      });
+      assert.equal(r.outputs.has('fix-now'), false);
     });
   });
 

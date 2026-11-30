@@ -536,6 +536,7 @@ The gate always downloads the SBOM, VEX and report.
 | `vex-path` | Gate: path to the downloaded VEX JSON |
 | `cve-counts` | Gate: the CVE counts, as JSON: `all`, `reachable`, `unreachable` and `unresolved` per severity, with `classification` and `settled` |
 | `blocking` | Gate: number of blocking CVEs (with `fail-on: fix-now`, the fix-now CVEs), empty when the scan has no counts, or with `fail-on: fix-now` when the server sends no fix-now count. The step's outcome is the decision: a failed scan or a missing SBOM or VEX fails the gate with `blocking` at `0` |
+| `fix-now` | Gate: number of [fix-now CVEs](#gate-on-fix-now), reachable and dangerous, whatever `fail-on` is. Empty when the server sends no fix-now count |
 | `scan-status` | Gate and `gate: status`: the scan's status, `pending`, `in-progress`, `success`, `error` or `canceled` |
 | `finished` | `gate: status`: `'true'` once the scan ended in `success`, `error` or `canceled`, `'false'` while it runs |
 

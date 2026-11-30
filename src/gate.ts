@@ -6,6 +6,7 @@ import {
   scanNew,
   scanStatus,
   type CliRunner,
+  type FixNow,
   type GateReport,
   type NewScan,
   type ScanStatus,
@@ -159,6 +160,10 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
     if (typeof report.blocking === 'number') {
       deps.setOutput('blocking', String(report.blocking));
     }
+    const fixNow = reportFixNow(report);
+    if (fixNow) {
+      deps.setOutput('fix-now', String(fixNow.total));
+    }
     for (const output of ['sbom-path', 'vex-path', 'report-path'] as const) {
       const file = report[output];
       if (file) {
@@ -217,6 +222,16 @@ function capitalize(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
+/** The fix-now count of the report: from its counts, else the gate's top-level total; none when the server sends none. */
+export function reportFixNow(report: GateReport): FixNow | undefined {
+  const counts = report['cve-counts'];
+  const topLevel = report['fix-now'];
+  return (
+    (counts ? fixNowCount(counts) : undefined) ??
+    (typeof topLevel === 'number' ? { total: topLevel } : undefined)
+  );
+}
+
 /**
  * The job summary: the decision and why, and a table of the counts per severity. With `object`, the comment
  * on the pull request, whose heading names the object, as a workflow may gate several.
@@ -238,10 +253,7 @@ export function renderSummary(report: GateReport, object?: string): string {
   if (report.failures.length > 0) {
     lines.push(...report.failures.map((f) => `- ${f}`), '');
   }
-  const topLevel = report['fix-now'];
-  const fixNow =
-    (counts ? fixNowCount(counts) : undefined) ??
-    (typeof topLevel === 'number' ? { total: topLevel } : undefined);
+  const fixNow = reportFixNow(report);
   if (fixNow !== undefined) {
     const { total } = fixNow;
     // A split that contradicts a total of none is not shown.
