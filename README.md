@@ -4,7 +4,7 @@
 
 GitHub Action for [Exein Analyzer](https://www.exein.io/platform/exein-analyzer). Scans pre-built firmware images and container images for vulnerabilities, supply chain risks, and security misconfigurations on every build, and can gate a release on its CVEs.
 
-The action is a thin wrapper around the [Analyzer CLI](https://github.com/exein-io/homebrew-tools). It downloads the CLI, runs `analyzer scan new`, `analyzer scan gate` or `analyzer scan status`, and turns their JSON output into step outputs and a job summary. On a pull request, the gate also [comments its result](#pull-request-comment) with the workflow's own token. Apart from that comment, it makes no API calls of its own. A GitLab or Jenkins pipeline gets the same scan and gate by [running the CLI directly](docs/other-ci.md).
+The action is a thin wrapper around the [Analyzer CLI](https://github.com/exein-io/homebrew-tools). It downloads the CLI, runs `analyzer scan new`, `analyzer scan gate` or `analyzer scan status`, and turns their JSON output into step outputs and a job summary. On a pull request, the gate also [comments its result](#pull-request-comment) with the workflow's own token. Apart from that comment, it makes no API calls of its own.
 
 ## Supported firmware
 
@@ -668,10 +668,6 @@ Every other input works with CLI v1.0.0 and later. To pin an older CLI, set `fai
 | `new-blocking` | Gate with `fail-on-new`: number of new CVEs at `fail-on-new` or above that are reachable or unresolved, the ones that fail the gate. Empty when no comparison ran |
 | `scan-status` | Gate and `gate: status`: the scan's status, `pending`, `in-progress`, `success`, `error` or `canceled` |
 | `finished` | `gate: status`: `'true'` once the scan ended in `success`, `error` or `canceled`, `'false'` while it runs |
-
-## GitLab CI and Jenkins
-
-Outside GitHub, run the Analyzer CLI directly: see [GitLab CI and Jenkins](docs/other-ci.md).
 
 ## Analyses
 
