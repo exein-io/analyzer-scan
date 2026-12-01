@@ -417,6 +417,18 @@ describe('parseInputs', () => {
     });
   });
 
+  describe('junit', () => {
+    it('is unset by default', () => {
+      const parsed = parseInputs(inputs(GATE));
+      assert.equal(parsed.mode === 'gate' && 'junit' in parsed, false);
+    });
+
+    it('reads the path, trimmed', () => {
+      const parsed = parseInputs(inputs({ ...GATE, junit: ' evidence/junit.xml ' }));
+      assert.equal(parsed.mode === 'gate' && parsed.junit, 'evidence/junit.xml');
+    });
+  });
+
   describe('the comparison with a base scan', () => {
     it('is off by default', () => {
       const parsed = parseInputs(inputs(GATE));

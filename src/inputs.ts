@@ -120,6 +120,8 @@ export interface GateInputs extends Common {
   failOn: FailOn;
   /** Unset when `fail-on-new` and `base-scan` are, which is the default: no comparison. */
   comparison?: Comparison;
+  /** Where `scan gate --junit` writes its JUnit XML report (CLI v1.2.0). Unset: no report. */
+  junit?: string;
   target: GateTarget;
   /** How long the step waits for the scan, counted from its start. */
   timeoutSeconds: number;
@@ -322,6 +324,10 @@ export function parseInputs(getInput: GetInput, defaults: EventDefaults = {}): I
     const comparison = parseComparison(getInput);
     if (comparison) {
       gate.comparison = comparison;
+    }
+    const junit = getInput('junit').trim();
+    if (junit) {
+      gate.junit = junit;
     }
     const byKey = getInput('object-key') && !getInput('file-path') && !getInput('scan-type');
     if (!byKey && getInput('find-timeout')) {

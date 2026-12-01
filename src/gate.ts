@@ -161,6 +161,7 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
       target: gateTarget,
       failOn: inputs.failOn,
       ...(inputs.comparison ? { comparison: inputs.comparison } : {}),
+      ...(inputs.junit ? { junit: inputs.junit } : {}),
       timeoutSeconds,
       outDir: deps.outDir,
     });

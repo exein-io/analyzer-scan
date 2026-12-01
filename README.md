@@ -397,6 +397,32 @@ With `scan-id` instead of `object-id` or `object-key`, the gate uploads nothing 
     scan-id: ${{ inputs.scan-id }}
 ```
 
+### A JUnit report
+
+With `junit`, the gate also writes its decision as a JUnit XML report to that path, passed to `analyzer scan gate` as `--junit`. The report has a test case for the gate, with the scan's link, and a failing test case per blocking CVE, such as `CVE-2024-0001 (openssl)`. The CLI writes it whether the gate passed, failed or gave no result, and makes its directory. It needs Analyzer CLI v1.2.0 or later.
+
+GitHub doesn't read JUnit on its own. A test-reporter action can show it as a check, if you want one:
+
+```yaml
+- uses: exein-io/analyzer-scan@v3
+  with:
+    api-key: ${{ secrets.ANALYZER_API_KEY }}
+    gate: 'true'
+    object-key: gateway-firmware
+    scan-type: linux
+    file-path: build/firmware.tar.gz
+    junit: evidence/junit.xml
+
+- uses: dorny/test-reporter@v2
+  if: always()
+  with:
+    name: Exein Analyzer gate
+    path: evidence/junit.xml
+    reporter: java-junit
+```
+
+A test reporter that writes a check needs `checks: write`.
+
 ### Gate in another job, by object key
 
 A workflow can upload in one job and gate in another without passing the scan id between them. With `gate: 'true'`, `object-key`, and neither `file-path` nor `scan-type`, the gate uploads nothing: it runs `analyzer scan gate --object-key`, which gates the latest scan of the object whose upload recorded the commit, the one the upload job built. It needs Analyzer CLI v1.2.0 or later.
@@ -600,6 +626,7 @@ Release gate inputs:
 | `gate` | no | `false` | `false` only uploads the image, for a later gate with `scan-id`. `true` runs the [release gate](#release-gate). `status` [checks the scan](#check-a-scan) of `scan-id`, and fails only when it can't read it |
 | `scan-id` | with `gate: status` | — | Gate this scan made earlier instead of uploading an image, with `gate: 'true'`. The scan to check, with `gate: status` |
 | `fail-on` | no | `fix-now` | What blocks. [`fix-now`](#gate-on-fix-now), the default since v3, blocks on any fix-now CVE, whatever its severity, and needs CLI v1.2.0 or later and a server that sends the fix-now count: an older one gives no result. `critical` (the default of v2), `high`, `medium` or `low`: the lowest severity that blocks. `none` reports only, for pipelines that gate on something else: no CVE fails the step, and `blocking` is `0`. Read only by `gate: 'true'` |
+| `junit` | no | — | Path to write a [JUnit XML report](#a-junit-report) of the decision to, for a test-reporter action. Written whether the gate passes, fails or gives no result. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
 | `find-timeout` | no | the CLI's, `2m` | [Gate by object key](#gate-in-another-job-by-object-key): how long the CLI looks again for the scan of the commit while it is not listed yet. `0` looks once. Needs CLI v1.2.0 or later |
 | `fail-on-new` | no | — | With `base-scan`, [fail on a new CVE](#fail-on-new-cves-against-a-base-scan) at this severity or above that is reachable or unresolved: `critical`, `high`, `medium` or `low`. Empty, the default, compares nothing. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
 | `base-scan` | with `fail-on-new` | — | Id of the scan to compare with, of the same object. Read only by `gate: 'true'` |

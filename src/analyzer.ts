@@ -374,6 +374,8 @@ export interface GateArgs {
   target: { scanId: string } | LatestOfObject;
   failOn: FailOn;
   comparison?: Comparison;
+  /** The JUnit report's path. */
+  junit?: string;
   timeoutSeconds: number;
   outDir: string;
 }
@@ -391,7 +393,7 @@ function targetArgs(target: GateArgs['target']): string[] {
   ];
 }
 
-function scanGateArgs({ target, failOn, comparison, timeoutSeconds, outDir }: GateArgs): string[] {
+function scanGateArgs({ target, failOn, comparison, junit, timeoutSeconds, outDir }: GateArgs): string[] {
   // Whole seconds, so the CLI reads the duration exactly as the action did.
   return [
     'scan',
@@ -404,6 +406,7 @@ function scanGateArgs({ target, failOn, comparison, timeoutSeconds, outDir }: Ga
     '--out-dir',
     outDir,
     ...(comparison ? ['--fail-on-new', comparison.failOnNew, '--base-scan', comparison.baseScan] : []),
+    ...(junit ? ['--junit', path.resolve(junit)] : []),
   ];
 }
 

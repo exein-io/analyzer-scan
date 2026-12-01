@@ -31980,6 +31980,10 @@ function parseInputs(getInput, defaults = {}) {
         if (comparison) {
             gate.comparison = comparison;
         }
+        const junit = getInput('junit').trim();
+        if (junit) {
+            gate.junit = junit;
+        }
         const byKey = getInput('object-key') && !getInput('file-path') && !getInput('scan-type');
         if (!byKey && getInput('find-timeout')) {
             throw new Error('find-timeout goes with the gate of the latest scan of object-key: without file-path, scan-type and scan-id');
@@ -32221,7 +32225,7 @@ function targetArgs(target) {
         ...(target.findTimeoutSeconds !== undefined ? ['--find-timeout', `${target.findTimeoutSeconds}s`] : []),
     ];
 }
-function scanGateArgs({ target, failOn, comparison, timeoutSeconds, outDir }) {
+function scanGateArgs({ target, failOn, comparison, junit, timeoutSeconds, outDir }) {
     // Whole seconds, so the CLI reads the duration exactly as the action did.
     return [
         'scan',
@@ -32234,6 +32238,7 @@ function scanGateArgs({ target, failOn, comparison, timeoutSeconds, outDir }) {
         '--out-dir',
         outDir,
         ...(comparison ? ['--fail-on-new', comparison.failOnNew, '--base-scan', comparison.baseScan] : []),
+        ...(junit ? ['--junit', external_path_namespaceObject.resolve(junit)] : []),
     ];
 }
 /**
@@ -32608,6 +32613,7 @@ async function runGate(inputs, deps) {
             target: gateTarget,
             failOn: inputs.failOn,
             ...(inputs.comparison ? { comparison: inputs.comparison } : {}),
+            ...(inputs.junit ? { junit: inputs.junit } : {}),
             timeoutSeconds,
             outDir: deps.outDir,
         });

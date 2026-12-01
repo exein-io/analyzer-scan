@@ -569,6 +569,19 @@ describe('gate: true', () => {
     });
   });
 
+  describe('junit', () => {
+    it('passes --junit with the absolute path to scan gate', async () => {
+      const r = await run(gate({ junit: 'evidence/junit.xml' }));
+      const args = r.calls[1].args;
+      assert.equal(args[args.indexOf('--junit') + 1], path.resolve('evidence/junit.xml'));
+    });
+
+    it('passes no --junit when unset', async () => {
+      const r = await run(gate());
+      assert.ok(!r.calls[1].args.includes('--junit'));
+    });
+  });
+
   describe('the comparison with a base scan', () => {
     const BASE_SCAN = '33333333-3333-4333-8333-333333333333';
     const comparison = {
