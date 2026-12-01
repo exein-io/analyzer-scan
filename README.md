@@ -419,7 +419,7 @@ With `gate: status` and `scan-id`, the action runs `analyzer scan status` once. 
 
 ### Pull request comment
 
-When the gate runs on a `pull_request` event, it posts its result as a comment on the pull request: the decision, the reasons the gate failed, the table of counts from the job summary, the fix-now count when the server sends one, and the link to the scan. Each run updates the same comment instead of adding one. A hidden marker with the object key (or the object id) finds it again, so a workflow that gates several objects keeps one comment per object.
+When the gate runs on a `pull_request` event, it posts its result as a comment on the pull request: the decision, the reasons the gate failed, the table of counts from the job summary, the fix-now count when the server sends one, the [new CVEs against a base scan](#fail-on-new-cves-against-a-base-scan) when `fail-on-new` is set, and the link to the scan. Each run updates the same comment instead of adding one. A hidden marker with the object key (or the object id) finds it again, so a workflow that gates several objects keeps one comment per object.
 
 The comment uses the workflow's own token, so the job needs `pull-requests: write`:
 
@@ -498,6 +498,31 @@ With `fail-on: fix-now`, the default since v3, the gate counts the scan's fix-no
 
 `fix-now` needs Analyzer CLI v1.2.0 or later, the default `cli-version`, and a server that sends the fix-now count. An older CLI refuses `--fail-on fix-now`. On a server that sends no fix-now count, the CLI waits for the scan to finish and its classification to settle, which can take hours, and then can't decide. Either way, the gate exits 2 and the step fails with the CLI's error as a gate with no result, not as a failed gate: no `scan-status` is set. A scan that ended `error` or `canceled` is the exception: it fails the gate on its status alone, with `scan-status` set and `blocking` empty. On such a server, gate on a severity, such as `fail-on: critical`.
 
+#### Fail on new CVEs against a base scan
+
+With `fail-on-new` and `base-scan`, the gate also compares the scan with a base scan of the same object, such as the scan of the last release, and fails on a new CVE at `fail-on-new` or above that is reachable or unresolved (RFC D6, ADR D-083). A CVE the base scan already had doesn't fail it. The two inputs go together, and the action passes them to `analyzer scan gate` as `--fail-on-new` and `--base-scan`. `fail-on` still applies, so `fail-on: none` with `fail-on-new: high` fails only on new high and critical CVEs.
+
+```yaml
+- uses: exein-io/analyzer-scan@v3
+  id: gate
+  with:
+    api-key: ${{ secrets.ANALYZER_API_KEY }}
+    gate: 'true'
+    object-key: gateway-firmware
+    scan-type: linux
+    file-path: build/firmware.tar.gz
+    fail-on-new: high
+    base-scan: ${{ vars.LAST_RELEASE_SCAN_ID }}
+
+- run: 'echo "${{ steps.gate.outputs.new-blocking }} new critical or high CVEs"'
+```
+
+The step sets `new`, `fixed` and `remaining`, the CVEs only in the scan, only in the base scan, and in both, and `new-blocking`, the new ones that fail the gate. The job summary and the pull request comment get a line such as:
+
+> New critical/high: **1** against base scan `3333…` (all severities: 3 new, 2 fixed, 7 remaining).
+
+Without a comparison the outputs are empty and the line is left out. The comparison needs Analyzer CLI v1.2.0 or later, and a server with the CVE comparison. Both scans must be of the same object. The base scan is named by its id: the action doesn't look up the last release itself.
+
 Docker images are not classified for reachability yet. Until they are, each CVE of a Docker scan counts as unresolved, so every one at `fail-on` or above blocks.
 
 The gate decides on final counts only, after the scan finished and its classification settled.
@@ -539,6 +564,8 @@ Release gate inputs:
 | `gate` | no | `false` | `false` only uploads the image, for a later gate with `scan-id`. `true` runs the [release gate](#release-gate). `status` [checks the scan](#check-a-scan) of `scan-id`, and fails only when it can't read it |
 | `scan-id` | with `gate: status` | — | Gate this scan made earlier instead of uploading an image, with `gate: 'true'`. The scan to check, with `gate: status` |
 | `fail-on` | no | `fix-now` | What blocks. [`fix-now`](#gate-on-fix-now), the default since v3, blocks on any fix-now CVE, whatever its severity, and needs CLI v1.2.0 or later and a server that sends the fix-now count: an older one gives no result. `critical` (the default of v2), `high`, `medium` or `low`: the lowest severity that blocks. `none` reports only, for pipelines that gate on something else: no CVE fails the step, and `blocking` is `0`. Read only by `gate: 'true'` |
+| `fail-on-new` | no | — | With `base-scan`, [fail on a new CVE](#fail-on-new-cves-against-a-base-scan) at this severity or above that is reachable or unresolved: `critical`, `high`, `medium` or `low`. Empty, the default, compares nothing. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
+| `base-scan` | with `fail-on-new` | — | Id of the scan to compare with, of the same object. Read only by `gate: 'true'` |
 | `pr-comment` | no | `true` | On a `pull_request` event, [comment the gate's result](#pull-request-comment) on the pull request, one comment per object, updated on each run. `false` turns it off. Read only by `gate: 'true'` |
 | `github-token` | no | `${{ github.token }}` | Token for the pull request comment. It needs `pull-requests: write` |
 
@@ -557,6 +584,10 @@ The gate always downloads the SBOM, VEX and report.
 | `cve-counts` | Gate: the CVE counts, as JSON: `all`, `reachable`, `unreachable` and `unresolved` per severity, with `classification` and `settled` |
 | `blocking` | Gate: number of blocking CVEs (with `fail-on: fix-now`, the fix-now CVEs), empty when the scan has no counts, or with `fail-on: fix-now` when the server sends no fix-now count. The step's outcome is the decision: a failed scan or a missing SBOM or VEX fails the gate with `blocking` at `0` |
 | `fix-now` | Gate: number of [fix-now CVEs](#gate-on-fix-now), reachable and dangerous, whatever `fail-on` is. Empty when the server sends no fix-now count |
+| `new` | Gate with [`fail-on-new`](#fail-on-new-cves-against-a-base-scan): number of CVEs in the scan and not in `base-scan`, at any severity. Empty when no comparison ran |
+| `fixed` | Gate with `fail-on-new`: number of CVEs in `base-scan` and no longer in the scan. Empty when no comparison ran |
+| `remaining` | Gate with `fail-on-new`: number of CVEs in both scans. Empty when no comparison ran |
+| `new-blocking` | Gate with `fail-on-new`: number of new CVEs at `fail-on-new` or above that are reachable or unresolved, the ones that fail the gate. Empty when no comparison ran |
 | `scan-status` | Gate and `gate: status`: the scan's status, `pending`, `in-progress`, `success`, `error` or `canceled` |
 | `finished` | `gate: status`: `'true'` once the scan ended in `success`, `error` or `canceled`, `'false'` while it runs |
 

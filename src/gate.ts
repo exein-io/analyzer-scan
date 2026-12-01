@@ -2,10 +2,12 @@ import * as path from 'path';
 import {
   cliEnv,
   fixNowCount,
+  readComparison,
   scanGate,
   scanNew,
   scanStatus,
   type CliRunner,
+  type ComparisonCounts,
   type FixNow,
   type GateReport,
   type NewScan,
@@ -148,6 +150,7 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
     const report = await scanGate(deps.cli, env, {
       scanId,
       failOn: inputs.failOn,
+      ...(inputs.comparison ? { comparison: inputs.comparison } : {}),
       timeoutSeconds: deadline.secondsLeft(scanId),
       outDir: deps.outDir,
     });
@@ -163,6 +166,18 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
     const fixNow = reportFixNow(report);
     if (fixNow) {
       deps.setOutput('fix-now', String(fixNow.total));
+    }
+    // Empty when no comparison ran, as when fail-on-new is unset.
+    const comparison = readComparison(report.comparison);
+    for (const [output, value] of [
+      ['new', comparison?.new],
+      ['fixed', comparison?.fixed],
+      ['remaining', comparison?.remaining],
+      ['new-blocking', comparison?.blockingNew],
+    ] as const) {
+      if (value !== undefined) {
+        deps.setOutput(output, String(value));
+      }
     }
     for (const output of ['sbom-path', 'vex-path', 'report-path'] as const) {
       const file = report[output];
@@ -254,7 +269,10 @@ export function renderSummary(report: GateReport, object?: string): string {
     `## Exein Analyzer release gate: ${report.passed ? 'passed' : 'failed'}${object ? ` for ${codeSpan(object)}` : ''}`,
     '',
   ];
-  if (failOn === 'none') {
+  const comparison = readComparison(report.comparison);
+  if (failOn === 'none' && comparison) {
+    lines.push('fail-on `none`: only new CVEs against the base scan fail the step.', '');
+  } else if (failOn === 'none') {
     lines.push("fail-on `none`: report only, CVEs don't fail the step.", '');
   } else if (report.passed && failOn === 'fix-now') {
     lines.push('No fix-now CVE blocks at fail-on `fix-now`.', '');
@@ -276,6 +294,9 @@ export function renderSummary(report: GateReport, object?: string): string {
       `Fix now: ${total > 0 ? `**${total}**` : '0'} ${total === 1 ? 'CVE is' : 'CVEs are'} reachable and dangerous (in CISA KEV or above the EPSS threshold)${split.length > 0 ? `: ${split.join(', ')}` : ''}.`,
       '',
     );
+  }
+  if (comparison) {
+    lines.push(renderComparisonLine(comparison), '');
   }
   if (!counts) {
     const reason = report['no-counts-reason'];
@@ -315,6 +336,24 @@ export function renderSummary(report: GateReport, object?: string): string {
     lines.push('', `${why}. The gate does not need it.`);
   }
   return lines.join('\n') + '\n';
+}
+
+/**
+ * The comparison's line (ADR D-083, AC4): `New critical/high: N against base scan …`, naming the severities at
+ * `fail-on-new` or above, and the new, fixed and remaining totals the CLI sent.
+ */
+export function renderComparisonLine(c: ComparisonCounts): string {
+  const severities = c.failOnNew
+    ? FAIL_ON_SEVERITIES.slice(0, FAIL_ON_SEVERITIES.indexOf(c.failOnNew) + 1).join('/')
+    : 'blocking';
+  const blocking = c.blockingNew === undefined ? 'unknown' : c.blockingNew > 0 ? `**${c.blockingNew}**` : '0';
+  const totals = (['new', 'fixed', 'remaining'] as const)
+    .filter((list) => c[list] !== undefined)
+    .map((list) => `${c[list]} ${list}`);
+  return (
+    `New ${severities}: ${blocking} against base scan ${codeSpan(c.baseScan)}` +
+    `${totals.length > 0 ? ` (all severities: ${totals.join(', ')})` : ''}.`
+  );
 }
 
 /** The object as the inputs name it: its key, or its id. */

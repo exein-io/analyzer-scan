@@ -31894,6 +31894,24 @@ function parseFailOn(value) {
     }
     return failOn;
 }
+/** `fail-on-new` and `base-scan`, which go together: both set, or neither. */
+function parseComparison(getInput) {
+    const failOnNew = getInput('fail-on-new').trim().toLowerCase();
+    const baseScan = getInput('base-scan').trim();
+    if (!failOnNew && !baseScan) {
+        return undefined;
+    }
+    if (!failOnNew) {
+        throw new Error('base-scan needs fail-on-new, the lowest severity of a new CVE that fails the gate');
+    }
+    if (!baseScan) {
+        throw new Error('fail-on-new needs base-scan, the scan to compare with');
+    }
+    if (!FAIL_ON_SEVERITIES.includes(failOnNew)) {
+        throw new Error(`Invalid fail-on-new "${failOnNew}". Must be one of: ${FAIL_ON_SEVERITIES.join(', ')}`);
+    }
+    return { failOnNew: failOnNew, baseScan };
+}
 function parseInputs(getInput, defaults = {}) {
     if (REMOVED_DOWNLOAD_INPUTS.some((name) => getInput(name).trim().toLowerCase() === 'true')) {
         throw new Error(REMOVED_DOWNLOADS_MESSAGE);
@@ -31924,6 +31942,10 @@ function parseInputs(getInput, defaults = {}) {
             failOn: parseFailOn(getInput('fail-on')),
             timeoutSeconds: timeoutSeconds(),
         };
+        const comparison = parseComparison(getInput);
+        if (comparison) {
+            gate.comparison = comparison;
+        }
         if (!scanId) {
             return { ...gate, target: parseUpload(getInput, mode, defaults) };
         }
@@ -31986,6 +32008,38 @@ function readFixNow(body) {
 /** The fix-now count of the counts, when the server sends one; a bare number has no split. */
 function fixNowCount(counts) {
     return readFixNow(counts['fix-now']) ?? readFixNow(counts.fix_now);
+}
+function readTotal(value) {
+    if (typeof value === 'number') {
+        return value;
+    }
+    const total = value?.total;
+    return typeof total === 'number' ? total : undefined;
+}
+/** The comparison of the gate's report, when it ran one; undefined when there is none or it names no base scan. */
+function readComparison(body) {
+    if (!body || typeof body !== 'object') {
+        return undefined;
+    }
+    const c = body;
+    if (typeof c['base-scan'] !== 'string' || !c['base-scan']) {
+        return undefined;
+    }
+    const counts = { baseScan: c['base-scan'] };
+    for (const list of ['new', 'fixed', 'remaining']) {
+        const total = readTotal(c[list]);
+        if (total !== undefined) {
+            counts[list] = total;
+        }
+    }
+    if (typeof c['blocking-new'] === 'number') {
+        counts.blockingNew = c['blocking-new'];
+    }
+    const failOnNew = c['fail-on-new'];
+    if (FAIL_ON_SEVERITIES.includes(failOnNew)) {
+        counts.failOnNew = failOnNew;
+    }
+    return counts;
 }
 /** Done; for `scan gate`, the gate passed. */
 const EXIT_DONE = 0;
@@ -32114,7 +32168,7 @@ async function scanStatus(cli, env, scanId, timeoutSeconds) {
     }
     return scan;
 }
-function scanGateArgs({ scanId, failOn, timeoutSeconds, outDir }) {
+function scanGateArgs({ scanId, failOn, comparison, timeoutSeconds, outDir }) {
     // Whole seconds, so the CLI reads the duration exactly as the action did.
     return [
         'scan',
@@ -32127,6 +32181,7 @@ function scanGateArgs({ scanId, failOn, timeoutSeconds, outDir }) {
         `${timeoutSeconds}s`,
         '--out-dir',
         outDir,
+        ...(comparison ? ['--fail-on-new', comparison.failOnNew, '--base-scan', comparison.baseScan] : []),
     ];
 }
 /**
@@ -32487,6 +32542,7 @@ async function runGate(inputs, deps) {
         const report = await scanGate(deps.cli, env, {
             scanId,
             failOn: inputs.failOn,
+            ...(inputs.comparison ? { comparison: inputs.comparison } : {}),
             timeoutSeconds: deadline.secondsLeft(scanId),
             outDir: deps.outDir,
         });
@@ -32502,6 +32558,18 @@ async function runGate(inputs, deps) {
         const fixNow = reportFixNow(report);
         if (fixNow) {
             deps.setOutput('fix-now', String(fixNow.total));
+        }
+        // Empty when no comparison ran, as when fail-on-new is unset.
+        const comparison = readComparison(report.comparison);
+        for (const [output, value] of [
+            ['new', comparison?.new],
+            ['fixed', comparison?.fixed],
+            ['remaining', comparison?.remaining],
+            ['new-blocking', comparison?.blockingNew],
+        ]) {
+            if (value !== undefined) {
+                deps.setOutput(output, String(value));
+            }
         }
         for (const output of ['sbom-path', 'vex-path', 'report-path']) {
             const file = report[output];
@@ -32579,7 +32647,11 @@ function renderSummary(report, object) {
         `## Exein Analyzer release gate: ${report.passed ? 'passed' : 'failed'}${object ? ` for ${codeSpan(object)}` : ''}`,
         '',
     ];
-    if (failOn === 'none') {
+    const comparison = readComparison(report.comparison);
+    if (failOn === 'none' && comparison) {
+        lines.push('fail-on `none`: only new CVEs against the base scan fail the step.', '');
+    }
+    else if (failOn === 'none') {
         lines.push("fail-on `none`: report only, CVEs don't fail the step.", '');
     }
     else if (report.passed && failOn === 'fix-now') {
@@ -32599,6 +32671,9 @@ function renderSummary(report, object) {
             ? SEVERITY_ROWS.filter((sev) => (fixNow[sev] ?? 0) > 0).map((sev) => `${fixNow[sev]} ${sev}`)
             : [];
         lines.push(`Fix now: ${total > 0 ? `**${total}**` : '0'} ${total === 1 ? 'CVE is' : 'CVEs are'} reachable and dangerous (in CISA KEV or above the EPSS threshold)${split.length > 0 ? `: ${split.join(', ')}` : ''}.`, '');
+    }
+    if (comparison) {
+        lines.push(renderComparisonLine(comparison), '');
     }
     if (!counts) {
         const reason = report['no-counts-reason'];
@@ -32629,6 +32704,21 @@ function renderSummary(report, object) {
         lines.push('', `${why}. The gate does not need it.`);
     }
     return lines.join('\n') + '\n';
+}
+/**
+ * The comparison's line (ADR D-083, AC4): `New critical/high: N against base scan …`, naming the severities at
+ * `fail-on-new` or above, and the new, fixed and remaining totals the CLI sent.
+ */
+function renderComparisonLine(c) {
+    const severities = c.failOnNew
+        ? FAIL_ON_SEVERITIES.slice(0, FAIL_ON_SEVERITIES.indexOf(c.failOnNew) + 1).join('/')
+        : 'blocking';
+    const blocking = c.blockingNew === undefined ? 'unknown' : c.blockingNew > 0 ? `**${c.blockingNew}**` : '0';
+    const totals = ['new', 'fixed', 'remaining']
+        .filter((list) => c[list] !== undefined)
+        .map((list) => `${c[list]} ${list}`);
+    return (`New ${severities}: ${blocking} against base scan ${codeSpan(c.baseScan)}` +
+        `${totals.length > 0 ? ` (all severities: ${totals.join(', ')})` : ''}.`);
 }
 /** The object as the inputs name it: its key, or its id. */
 function objectName(upload) {

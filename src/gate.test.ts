@@ -11,7 +11,14 @@ import type {
   NewScan,
   ScanStatus,
 } from './analyzer.js';
-import { renderErrorSummary, renderStatusSummary, renderSummary, runMode, type Deps } from './gate.js';
+import {
+  renderComparisonLine,
+  renderErrorSummary,
+  renderStatusSummary,
+  renderSummary,
+  runMode,
+  type Deps,
+} from './gate.js';
 import type { GateInputs, Inputs, ScanInputs, StatusInputs, Upload } from './inputs.js';
 
 const OBJECT_ID = '11111111-1111-4111-8111-111111111111';
@@ -504,6 +511,87 @@ describe('gate: true', () => {
         gate: done(report({ 'fix-now': null, 'cve-counts': counts({ 'fix-now': null }) })),
       });
       assert.equal(r.outputs.has('fix-now'), false);
+    });
+  });
+
+  describe('the comparison with a base scan', () => {
+    const BASE_SCAN = '33333333-3333-4333-8333-333333333333';
+    const comparison = {
+      'base-scan': BASE_SCAN,
+      new: 3,
+      fixed: 2,
+      remaining: 7,
+      'blocking-new': 1,
+      'fail-on-new': 'high' as const,
+    };
+    const withComparison = gate({ comparison: { failOnNew: 'high', baseScan: BASE_SCAN } });
+
+    it('passes fail-on-new and base-scan to scan gate', async () => {
+      const r = await run(withComparison, { gate: done(report({ comparison })) });
+      assert.deepEqual(r.calls[1].args.slice(-6), [
+        '--fail-on-new',
+        'high',
+        '--base-scan',
+        BASE_SCAN,
+        '--format',
+        'json',
+      ]);
+    });
+
+    it('passes neither when the comparison is off', async () => {
+      const r = await run(gate());
+      assert.ok(!r.calls[1].args.includes('--fail-on-new'));
+      assert.ok(!r.calls[1].args.includes('--base-scan'));
+    });
+
+    it('outputs new, fixed, remaining and new-blocking', async () => {
+      const r = await run(withComparison, { gate: done(report({ comparison })) });
+      assert.equal(r.outputs.get('new'), '3');
+      assert.equal(r.outputs.get('fixed'), '2');
+      assert.equal(r.outputs.get('remaining'), '7');
+      assert.equal(r.outputs.get('new-blocking'), '1');
+    });
+
+    it('reads a list total as an object with total', async () => {
+      const r = await run(withComparison, {
+        gate: done(report({ comparison: { ...comparison, new: { total: 4 } } })),
+      });
+      assert.equal(r.outputs.get('new'), '4');
+    });
+
+    for (const [name, body] of [
+      ['absent', undefined],
+      ['null', null],
+      ['without a base scan', { new: 1, 'blocking-new': 1 }],
+    ] as const) {
+      it(`leaves the outputs empty when the comparison is ${name}`, async () => {
+        const r = await run(gate(), {
+          gate: done(report(body === undefined ? {} : { comparison: body as GateReport['comparison'] })),
+        });
+        for (const output of ['new', 'fixed', 'remaining', 'new-blocking']) {
+          assert.equal(r.outputs.has(output), false, output);
+        }
+        assert.ok(!r.summaries[0].includes('against base scan'));
+      });
+    }
+
+    it('fails the step on new blocking CVEs, with the line in the summary and the comment', async () => {
+      const failure = '1 new reachable or unresolved CVE at high or above against base scan ' + BASE_SCAN;
+      const r = await run(withComparison, {
+        gate: gateFailed(report({ passed: false, comparison, failures: [failure] })),
+      });
+      assert.deepEqual(r.failed, [failure]);
+      const line = `New critical/high: **1** against base scan \`${BASE_SCAN}\` (all severities: 3 new, 2 fixed, 7 remaining).`;
+      assert.ok(r.summaries[0].includes(`\n${line}\n`));
+      assert.ok(r.comments[0].body.includes(`\n${line}\n`));
+    });
+
+    it('says at fail-on none that only new CVEs fail the step', async () => {
+      const r = await run(gate({ failOn: 'none', comparison: { failOnNew: 'high', baseScan: BASE_SCAN } }), {
+        gate: done(report({ 'fail-on': 'none', comparison: { ...comparison, 'blocking-new': 0 } })),
+      });
+      assert.ok(r.summaries[0].includes('only new CVEs against the base scan fail the step'));
+      assert.ok(r.summaries[0].includes('New critical/high: 0 against base scan'));
     });
   });
 
@@ -1239,5 +1327,29 @@ describe('renderSummary', () => {
         `\nThe PDF report of scan ${SCAN_ID} is missing: the scan has no score. The gate does not need it.\n`,
       ),
     );
+  });
+});
+
+describe('renderComparisonLine', () => {
+  it('names the severities at fail-on-new or above', () => {
+    assert.equal(
+      renderComparisonLine({ baseScan: 'b', blockingNew: 2, failOnNew: 'critical' }),
+      'New critical: **2** against base scan `b`.',
+    );
+    assert.equal(
+      renderComparisonLine({ baseScan: 'b', blockingNew: 0, failOnNew: 'medium' }),
+      'New critical/high/medium: 0 against base scan `b`.',
+    );
+  });
+
+  it('lists only the totals the CLI sent', () => {
+    assert.equal(
+      renderComparisonLine({ baseScan: 'b', blockingNew: 0, failOnNew: 'high', fixed: 4 }),
+      'New critical/high: 0 against base scan `b` (all severities: 4 fixed).',
+    );
+  });
+
+  it('says blocking, and unknown, when the CLI sent no fail-on-new or blocking-new', () => {
+    assert.equal(renderComparisonLine({ baseScan: 'b' }), 'New blocking: unknown against base scan `b`.');
   });
 });

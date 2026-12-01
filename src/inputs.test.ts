@@ -338,6 +338,53 @@ describe('parseInputs', () => {
     });
   });
 
+  describe('the comparison with a base scan', () => {
+    it('is off by default', () => {
+      const parsed = parseInputs(inputs(GATE));
+      assert.equal(parsed.mode === 'gate' && 'comparison' in parsed, false);
+    });
+
+    it('reads fail-on-new and base-scan, trimmed and in any case', () => {
+      const parsed = parseInputs(inputs({ ...GATE, 'fail-on-new': ' High ', 'base-scan': ' b ' }));
+      assert.deepEqual(parsed.mode === 'gate' && parsed.comparison, { failOnNew: 'high', baseScan: 'b' });
+    });
+
+    it('takes them with a scan made earlier too', () => {
+      const parsed = parseInputs(
+        inputs({ ...CONNECTION, gate: 'true', 'scan-id': 's', 'fail-on-new': 'critical', 'base-scan': 'b' }),
+      );
+      assert.deepEqual(parsed.mode === 'gate' && parsed.comparison, { failOnNew: 'critical', baseScan: 'b' });
+    });
+
+    it('refuses fail-on-new without base-scan', () => {
+      assert.throws(
+        () => parseInputs(inputs({ ...GATE, 'fail-on-new': 'high' })),
+        /^Error: fail-on-new needs base-scan/,
+      );
+    });
+
+    it('refuses base-scan without fail-on-new', () => {
+      assert.throws(
+        () => parseInputs(inputs({ ...GATE, 'base-scan': 'b' })),
+        /^Error: base-scan needs fail-on-new/,
+      );
+    });
+
+    for (const value of ['fix-now', 'none', 'severe']) {
+      it(`refuses fail-on-new ${value}, which is not a severity`, () => {
+        assert.throws(
+          () => parseInputs(inputs({ ...GATE, 'fail-on-new': value, 'base-scan': 'b' })),
+          new RegExp(`Invalid fail-on-new "${value}". Must be one of: critical, high, medium, low$`),
+        );
+      });
+    }
+
+    it('is not read by gate: false', () => {
+      const parsed = parseInputs(inputs({ ...SCAN, 'fail-on-new': 'high' }));
+      assert.equal(parsed.mode, 'scan');
+    });
+  });
+
   describe('the version of the scan', () => {
     const upload = (values: Record<string, string>, headSha?: string) => {
       const parsed = parseInputs(inputs(values), headSha ? { headSha } : {});

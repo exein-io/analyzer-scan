@@ -86,10 +86,21 @@ export interface ScanInputs extends Common {
   upload: Upload;
 }
 
+/**
+ * `fail-on-new` with `base-scan`: compare the scan with a base scan, and fail on new CVEs at a severity or
+ * above (RFC D6, ADR D-083). Needs CLI v1.2.0 or later.
+ */
+export interface Comparison {
+  failOnNew: Severity;
+  baseScan: string;
+}
+
 /** `gate: true`: upload an image, or take a scan made earlier, and gate it. */
 export interface GateInputs extends Common {
   mode: 'gate';
   failOn: FailOn;
+  /** Unset when `fail-on-new` and `base-scan` are, which is the default: no comparison. */
+  comparison?: Comparison;
   target: Upload | { scanId: string };
   /** How long the step waits for the scan, counted from its start. */
   timeoutSeconds: number;
@@ -201,6 +212,25 @@ function parseFailOn(value: string): FailOn {
   return failOn as FailOn;
 }
 
+/** `fail-on-new` and `base-scan`, which go together: both set, or neither. */
+function parseComparison(getInput: GetInput): Comparison | undefined {
+  const failOnNew = getInput('fail-on-new').trim().toLowerCase();
+  const baseScan = getInput('base-scan').trim();
+  if (!failOnNew && !baseScan) {
+    return undefined;
+  }
+  if (!failOnNew) {
+    throw new Error('base-scan needs fail-on-new, the lowest severity of a new CVE that fails the gate');
+  }
+  if (!baseScan) {
+    throw new Error('fail-on-new needs base-scan, the scan to compare with');
+  }
+  if (!FAIL_ON_SEVERITIES.includes(failOnNew as Severity)) {
+    throw new Error(`Invalid fail-on-new "${failOnNew}". Must be one of: ${FAIL_ON_SEVERITIES.join(', ')}`);
+  }
+  return { failOnNew: failOnNew as Severity, baseScan };
+}
+
 export function parseInputs(getInput: GetInput, defaults: EventDefaults = {}): Inputs {
   if (REMOVED_DOWNLOAD_INPUTS.some((name) => getInput(name).trim().toLowerCase() === 'true')) {
     throw new Error(REMOVED_DOWNLOADS_MESSAGE);
@@ -227,12 +257,16 @@ export function parseInputs(getInput: GetInput, defaults: EventDefaults = {}): I
   }
 
   if (mode === 'gate') {
-    const gate = {
+    const gate: Omit<GateInputs, 'target'> = {
       ...common,
       mode,
       failOn: parseFailOn(getInput('fail-on')),
       timeoutSeconds: timeoutSeconds(),
     };
+    const comparison = parseComparison(getInput);
+    if (comparison) {
+      gate.comparison = comparison;
+    }
     if (!scanId) {
       return { ...gate, target: parseUpload(getInput, mode, defaults) };
     }

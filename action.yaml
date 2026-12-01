@@ -69,6 +69,12 @@ inputs:
     description: 'Gate: what blocks. fix-now, the default since v3, blocks on any fix-now CVE (reachable and dangerous), whatever its severity; it needs CLI v1.2.0 or later and a server that sends the fix-now count, and an older one exits 2, no decision, which fails the step. critical (the default of v2), high, medium or low: the lowest severity that blocks when reachable or unresolved. none reports only, for pipelines that gate on something else: no CVE fails the step, and blocking is 0'
     required: false
     default: 'fix-now'
+  fail-on-new:
+    description: 'Gate: compare the scan with base-scan, and fail on a new CVE at this severity or above that is reachable or unresolved: critical, high, medium or low. Empty (the default) compares nothing. Needs base-scan, and CLI v1.2.0 or later. Sets new, fixed, remaining and new-blocking'
+    required: false
+  base-scan:
+    description: 'Gate: id of the scan to compare with, such as the scan of the last release of the same object. Needs fail-on-new'
+    required: false
   timeout:
     description: 'How long the step waits for the scan, counted from its start, such as 5h30m, 90m or 45s. Read by the gate, and by gate status, which waits 20m at most. gate false does not wait'
     required: false
@@ -103,6 +109,14 @@ outputs:
     description: 'Gate: number of reachable + unresolved CVEs at fail-on or above, or of fix-now CVEs with fail-on fix-now; empty when the scan has no counts, or with fail-on fix-now when the server sends no fix-now count'
   fix-now:
     description: 'Gate: number of fix-now CVEs (reachable and dangerous: in CISA KEV or above the EPSS threshold), at any fail-on; empty when the server sends no fix-now count'
+  new:
+    description: 'Gate with fail-on-new: number of CVEs in the scan and not in base-scan, at any severity. Empty when no comparison ran'
+  fixed:
+    description: 'Gate with fail-on-new: number of CVEs in base-scan and no longer in the scan. Empty when no comparison ran'
+  remaining:
+    description: 'Gate with fail-on-new: number of CVEs in both scans. Empty when no comparison ran'
+  new-blocking:
+    description: 'Gate with fail-on-new: number of new CVEs at fail-on-new or above that are reachable or unresolved, the ones that fail the gate. Empty when no comparison ran'
   scan-status:
     description: 'Gate and gate status: the status of the scan: pending, in-progress, success, error or canceled'
   finished:

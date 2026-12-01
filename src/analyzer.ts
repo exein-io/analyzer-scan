@@ -1,7 +1,14 @@
 import { spawn } from 'child_process';
 import * as path from 'path';
 import * as readline from 'readline';
-import { formatSeconds, type FailOn, type Upload } from './inputs.js';
+import {
+  FAIL_ON_SEVERITIES,
+  formatSeconds,
+  type Comparison,
+  type FailOn,
+  type Severity,
+  type Upload,
+} from './inputs.js';
 
 /** The CVEs of one severity. */
 export interface CveTiers {
@@ -69,6 +76,67 @@ export function fixNowCount(counts: CveCounts): FixNow | undefined {
   return readFixNow(counts['fix-now']) ?? readFixNow(counts.fix_now);
 }
 
+/** One list of a comparison: a bare total, or an object with `total`. */
+export type ComparisonTotal = number | { total: number };
+
+/**
+ * The comparison with the base scan, which `scan gate --fail-on-new --base-scan` adds to its report (CLI v1.2.0).
+ * Null or absent when the gate compared nothing.
+ */
+export interface ComparisonReport {
+  'base-scan': string;
+  new?: ComparisonTotal | null;
+  fixed?: ComparisonTotal | null;
+  remaining?: ComparisonTotal | null;
+  /** The new CVEs at `fail-on-new` or above that are reachable or unresolved. */
+  'blocking-new'?: number | null;
+  'fail-on-new'?: Severity | null;
+}
+
+/** The comparison of a report, read leniently: each count that is not a number is left out. */
+export interface ComparisonCounts {
+  baseScan: string;
+  new?: number;
+  fixed?: number;
+  remaining?: number;
+  blockingNew?: number;
+  failOnNew?: Severity;
+}
+
+function readTotal(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    return value;
+  }
+  const total = (value as { total?: unknown } | null | undefined)?.total;
+  return typeof total === 'number' ? total : undefined;
+}
+
+/** The comparison of the gate's report, when it ran one; undefined when there is none or it names no base scan. */
+export function readComparison(body: unknown): ComparisonCounts | undefined {
+  if (!body || typeof body !== 'object') {
+    return undefined;
+  }
+  const c = body as Record<string, unknown>;
+  if (typeof c['base-scan'] !== 'string' || !c['base-scan']) {
+    return undefined;
+  }
+  const counts: ComparisonCounts = { baseScan: c['base-scan'] };
+  for (const list of ['new', 'fixed', 'remaining'] as const) {
+    const total = readTotal(c[list]);
+    if (total !== undefined) {
+      counts[list] = total;
+    }
+  }
+  if (typeof c['blocking-new'] === 'number') {
+    counts.blockingNew = c['blocking-new'];
+  }
+  const failOnNew = c['fail-on-new'];
+  if (FAIL_ON_SEVERITIES.includes(failOnNew as Severity)) {
+    counts.failOnNew = failOnNew as Severity;
+  }
+  return counts;
+}
+
 /** What `analyzer scan new --format json` prints. */
 export interface NewScan {
   id: string;
@@ -109,6 +177,8 @@ export interface GateReport {
   failures: string[];
   /** Why the report is missing. */
   warnings: string[];
+  /** The comparison with the base scan, with `--fail-on-new` and `--base-scan` (CLI v1.2.0); absent otherwise. */
+  comparison?: ComparisonReport | null;
 }
 
 /** How the action connects the CLI: by environment, so the key stays out of the process list. */
@@ -301,11 +371,12 @@ export async function scanStatus(
 export interface GateArgs {
   scanId: string;
   failOn: FailOn;
+  comparison?: Comparison;
   timeoutSeconds: number;
   outDir: string;
 }
 
-function scanGateArgs({ scanId, failOn, timeoutSeconds, outDir }: GateArgs): string[] {
+function scanGateArgs({ scanId, failOn, comparison, timeoutSeconds, outDir }: GateArgs): string[] {
   // Whole seconds, so the CLI reads the duration exactly as the action did.
   return [
     'scan',
@@ -318,6 +389,7 @@ function scanGateArgs({ scanId, failOn, timeoutSeconds, outDir }: GateArgs): str
     `${timeoutSeconds}s`,
     '--out-dir',
     outDir,
+    ...(comparison ? ['--fail-on-new', comparison.failOnNew, '--base-scan', comparison.baseScan] : []),
   ];
 }
 
