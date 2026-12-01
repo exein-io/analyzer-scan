@@ -397,6 +397,42 @@ With `scan-id` instead of `object-id` or `object-key`, the gate uploads nothing 
     scan-id: ${{ inputs.scan-id }}
 ```
 
+### Gate in another job, by object key
+
+A workflow can upload in one job and gate in another without passing the scan id between them. With `gate: 'true'`, `object-key`, and neither `file-path` nor `scan-type`, the gate uploads nothing: it runs `analyzer scan gate --object-key`, which gates the latest scan of the object whose upload recorded the commit, the one the upload job built. It needs Analyzer CLI v1.2.0 or later.
+
+```yaml
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./build.sh # writes build/firmware.tar.gz
+      - uses: exein-io/analyzer-scan@v3
+        with:
+          api-key: ${{ secrets.ANALYZER_API_KEY }}
+          object-key: gateway-firmware
+          scan-type: linux
+          file-path: build/firmware.tar.gz
+
+  gate:
+    needs: upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: exein-io/analyzer-scan@v3
+        with:
+          api-key: ${{ secrets.ANALYZER_API_KEY }}
+          gate: 'true'
+          object-key: gateway-firmware
+```
+
+Both jobs must record and look up the same commit. By default both read it the same way: the pull request's head on a pull request event, else `GITHUB_SHA`. When the upload sets `commit`, set the same `commit` on the gate. `label` on the gate also requires that label. Without it, any label matches. The gate job can start a moment before the API lists the new scan, so the CLI looks again for up to `find-timeout`, 2m by default. `find-timeout: 0` looks once. The latest scan is the one created last, in any status, so a scan of the commit that failed or was canceled fails the gate. `object-id`, `object-name`, `build-vex` and `digest` go with an upload and are refused here.
+
+The step sets `scan-id` from the scan the CLI found. A gate that finds no scan of the commit fails with the CLI's error, as a gate with no result.
+
+With an older CLI, pass the scan id instead: give the upload step an `id`, set a job output from its `scan-id`, and gate with `scan-id: ${{ needs.upload.outputs.scan-id }}`.
+
 ### Check a scan
 
 With `gate: status` and `scan-id`, the action runs `analyzer scan status` once. It sets `scan-status` and `finished`, and writes one line to the job summary. It uploads nothing and decides nothing. A scan that ended in `error` or was `canceled` does not fail the step. The gate decides on that. A refused API key or an unknown scan fails the step with the CLI's error. The CLI retries through outages, and the step stops it after `timeout` or 20m, whichever is shorter.
@@ -546,13 +582,13 @@ The SBOM, VEX and report land in the working directory as `<scan-id>-sbom.json`,
 | `api-key` | yes | — | Exein Analyzer API key |
 | `api-url` | no | `https://analyzer.exein.io/api/` | API root, ending in `/api`, for on-prem deployments. The `/api/v2` form works too. The CLI downloads from `<api root>/releases/` |
 | `object-id` | one of the two, unless `scan-id` | — | UUID of the object to upload to |
-| `object-key` | one of the two, unless `scan-id` | — | Key of the object to upload to, made when the key is new. Lowercase letters and digits in words joined by single hyphens, at most 63 characters, such as `gateway-firmware-arm64` |
+| `object-key` | one of the two, unless `scan-id` | — | Key of the object to upload to, made when the key is new. With `gate: 'true'` and no `file-path` or `scan-type`, the object whose latest scan of the commit the gate [gates without an upload](#gate-in-another-job-by-object-key) (CLI v1.2.0 or later). Lowercase letters and digits in words joined by single hyphens, at most 63 characters, such as `gateway-firmware-arm64` |
 | `object-name` | no | the key | Name of the object when `object-key` is new |
-| `scan-type` | yes, unless `scan-id` | — | `docker` or `linux`. Not with `scan-id` |
-| `file-path` | yes, unless `scan-id` | — | Path to the image. Not with `scan-id` |
+| `scan-type` | yes, to upload | — | `docker` or `linux`. Not with `scan-id`, nor to [gate by object key](#gate-in-another-job-by-object-key) |
+| `file-path` | yes, to upload | — | Path to the image. Not with `scan-id`, nor to [gate by object key](#gate-in-another-job-by-object-key) |
 | `build-vex` | no | — | Path to the [build's CycloneDX VEX](#send-the-builds-vex), one JSON object of at most 64 MiB, sent before the image. A CVE it marks `not_affected` or `resolved` counts as unreachable. Not with `scan-id` |
-| `label` | no | — | Version label the scan records, such as `v1.2.0` or the branch. Passed to `analyzer scan new` only when set, and needs CLI v1.2.0 or later ([version support](#the-version-of-a-scan)). Not with `scan-id` |
-| `commit` | no | the pull request's head on a pull request event | Commit the scan records. See [the version of a scan](#the-version-of-a-scan). Not with `scan-id` |
+| `label` | no | — | Version label the scan records, such as `v1.2.0` or the branch. Passed to `analyzer scan new` only when set, and needs CLI v1.2.0 or later ([version support](#the-version-of-a-scan)). To [gate by object key](#gate-in-another-job-by-object-key), the label the scan must have. Not with `scan-id` |
+| `commit` | no | the pull request's head on a pull request event | Commit the scan records. See [the version of a scan](#the-version-of-a-scan). To [gate by object key](#gate-in-another-job-by-object-key), the commit whose scan to gate. Not with `scan-id` |
 | `digest` | no | — | Image digest the scan records, such as `sha256:…`. Passed to `analyzer scan new` only when set, and needs CLI v1.2.0 or later ([version support](#the-version-of-a-scan)). Not with `scan-id` |
 | `cli-version` | no | `v1.2.0` | [Analyzer CLI](https://github.com/exein-io/homebrew-tools) release to run. v3 of this action needs CLI v1. An older CLI than v1.2.0 refuses the inputs that need it |
 | `timeout` | no | `5h30m` | How long the step waits for the scan, counted from its start, such as `5h30m`, `90m` or `45s`. Read by the gate, and by `gate: status`, which waits 20m at most. `gate: false` doesn't wait. Keep it under the job's `timeout-minutes`, so the step can report the scan id |
@@ -564,6 +600,7 @@ Release gate inputs:
 | `gate` | no | `false` | `false` only uploads the image, for a later gate with `scan-id`. `true` runs the [release gate](#release-gate). `status` [checks the scan](#check-a-scan) of `scan-id`, and fails only when it can't read it |
 | `scan-id` | with `gate: status` | — | Gate this scan made earlier instead of uploading an image, with `gate: 'true'`. The scan to check, with `gate: status` |
 | `fail-on` | no | `fix-now` | What blocks. [`fix-now`](#gate-on-fix-now), the default since v3, blocks on any fix-now CVE, whatever its severity, and needs CLI v1.2.0 or later and a server that sends the fix-now count: an older one gives no result. `critical` (the default of v2), `high`, `medium` or `low`: the lowest severity that blocks. `none` reports only, for pipelines that gate on something else: no CVE fails the step, and `blocking` is `0`. Read only by `gate: 'true'` |
+| `find-timeout` | no | the CLI's, `2m` | [Gate by object key](#gate-in-another-job-by-object-key): how long the CLI looks again for the scan of the commit while it is not listed yet. `0` looks once. Needs CLI v1.2.0 or later |
 | `fail-on-new` | no | — | With `base-scan`, [fail on a new CVE](#fail-on-new-cves-against-a-base-scan) at this severity or above that is reachable or unresolved: `critical`, `high`, `medium` or `low`. Empty, the default, compares nothing. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
 | `base-scan` | with `fail-on-new` | — | Id of the scan to compare with, of the same object. Read only by `gate: 'true'` |
 | `pr-comment` | no | `true` | On a `pull_request` event, [comment the gate's result](#pull-request-comment) on the pull request, one comment per object, updated on each run. `false` turns it off. Read only by `gate: 'true'` |

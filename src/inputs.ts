@@ -87,6 +87,25 @@ export interface ScanInputs extends Common {
 }
 
 /**
+ * The latest scan of the object with a key, of a commit: what `scan gate --object-key` gates (CLI v1.2.0), for a
+ * gate job after an upload job. Nothing is uploaded.
+ */
+export interface LatestOfObject {
+  objectKey: string;
+  /** Also requires this label. Unset: any label. */
+  label?: string;
+  /** The commit whose scan to gate. Unset: the CLI reads it from the CI environment. */
+  commit?: string;
+  /** As in `Upload`: given to the CLI as `GITHUB_SHA` when `commit` is unset, so both jobs name one commit. */
+  defaultCommit?: string;
+  /** How long the CLI looks again for a scan not listed yet. Unset: the CLI's default, 2m. */
+  findTimeoutSeconds?: number;
+}
+
+/** What the gate gates: an upload, a scan made earlier, or the latest scan of an object's commit. */
+export type GateTarget = Upload | { scanId: string } | LatestOfObject;
+
+/**
  * `fail-on-new` with `base-scan`: compare the scan with a base scan, and fail on new CVEs at a severity or
  * above (RFC D6, ADR D-083). Needs CLI v1.2.0 or later.
  */
@@ -101,7 +120,7 @@ export interface GateInputs extends Common {
   failOn: FailOn;
   /** Unset when `fail-on-new` and `base-scan` are, which is the default: no comparison. */
   comparison?: Comparison;
-  target: Upload | { scanId: string };
+  target: GateTarget;
   /** How long the step waits for the scan, counted from its start. */
   timeoutSeconds: number;
 }
@@ -131,6 +150,43 @@ const UPLOAD_INPUTS = [
 
 /** Reads an action input, as `core.getInput` does. */
 export type GetInput = (name: string, options?: { required?: boolean }) => string;
+
+/** `find-timeout`: a duration, or `0`, which looks once. In seconds. */
+export function parseFindTimeout(value: string): number {
+  if (value.trim() === '0') {
+    return 0;
+  }
+  try {
+    return parseDuration(value);
+  } catch {
+    throw new Error(`Invalid find-timeout "${value}". Use a duration such as 2m or 90s, or 0 to look once`);
+  }
+}
+
+/**
+ * `gate: true` with `object-key` and neither `file-path` nor `scan-type`: gate the latest scan of the object, of
+ * the commit, that another job uploaded.
+ */
+function parseLatest(getInput: GetInput, defaults: EventDefaults): LatestOfObject {
+  for (const name of ['object-id', 'object-name', 'build-vex', 'digest']) {
+    if (getInput(name)) {
+      throw new Error(
+        `${name} goes with the upload of an image. Without file-path and scan-type, the gate gates the latest scan of object-key, and uploads nothing`,
+      );
+    }
+  }
+  const label = getInput('label').trim();
+  const commit = getInput('commit').trim();
+  const findTimeout = getInput('find-timeout').trim();
+  const defaultCommit = commit ? undefined : defaults.headSha;
+  return {
+    objectKey: getInput('object-key'),
+    ...(label ? { label } : {}),
+    ...(commit ? { commit } : {}),
+    ...(defaultCommit ? { defaultCommit } : {}),
+    ...(findTimeout ? { findTimeoutSeconds: parseFindTimeout(findTimeout) } : {}),
+  };
+}
 
 /** `5h30m`, `90m`, `45s`: hours, minutes and seconds, in that order, each optional. In seconds. */
 export function parseDuration(value: string): number {
@@ -170,7 +226,7 @@ function parseObject(getInput: GetInput, mode: Mode): ObjectRef {
   }
   throw new Error(
     mode === 'gate'
-      ? 'The gate needs object-id or object-key, to upload an image, or scan-id, to gate a scan made earlier'
+      ? 'The gate needs object-id or object-key, to upload an image, scan-id, to gate a scan made earlier, or object-key alone, to gate the latest scan of the object'
       : 'Set object-id or object-key: the object to upload the image to',
   );
 }
@@ -267,8 +323,17 @@ export function parseInputs(getInput: GetInput, defaults: EventDefaults = {}): I
     if (comparison) {
       gate.comparison = comparison;
     }
+    const byKey = getInput('object-key') && !getInput('file-path') && !getInput('scan-type');
+    if (!byKey && getInput('find-timeout')) {
+      throw new Error(
+        'find-timeout goes with the gate of the latest scan of object-key: without file-path, scan-type and scan-id',
+      );
+    }
     if (!scanId) {
-      return { ...gate, target: parseUpload(getInput, mode, defaults) };
+      return {
+        ...gate,
+        target: byKey ? parseLatest(getInput, defaults) : parseUpload(getInput, mode, defaults),
+      };
     }
     if (getInput('object-id') || getInput('object-key') || getInput('object-name')) {
       throw new Error(

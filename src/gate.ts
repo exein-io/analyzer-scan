@@ -9,6 +9,7 @@ import {
   type CliRunner,
   type ComparisonCounts,
   type FixNow,
+  type GateArgs,
   type GateReport,
   type NewScan,
   type ScanStatus,
@@ -126,34 +127,44 @@ export async function runMode(inputs: Inputs, deps: Deps): Promise<NewScan | Gat
 }
 
 /**
- * `gate: true`: uploads the image (or takes a scan made earlier), then runs `analyzer scan gate`, which waits
- * until the scan finishes and its CVE classification settles, downloads the SBOM, VEX and report, and decides.
+ * `gate: true`: uploads the image (or takes a scan made earlier, or the latest scan of an object key's commit),
+ * then runs `analyzer scan gate`, which waits until the scan finishes and its CVE classification settles,
+ * downloads the SBOM, VEX and report, and decides.
  */
 export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateReport> {
   const deadline = new Deadline(deps, inputs.timeoutSeconds);
   const env = cliEnv(inputs.apiKey, inputs.apiUrl);
+  const { target } = inputs;
   // The comment's key: the object as the inputs name it. With scan-id, the object of the scan, once known.
-  let key = 'scanId' in inputs.target ? undefined : objectName(inputs.target);
+  let key = 'scanId' in target ? undefined : 'objectKey' in target ? target.objectKey : objectName(target);
   let link: string | undefined;
   try {
-    let scanId: string;
-    if ('scanId' in inputs.target) {
-      scanId = inputs.target.scanId;
-      deps.setOutput('scan-id', scanId);
+    let gateTarget: GateArgs['target'];
+    let timeoutSeconds: number;
+    if ('scanId' in target) {
+      gateTarget = target;
+      deps.setOutput('scan-id', target.scanId);
+      timeoutSeconds = deadline.secondsLeft(target.scanId);
+    } else if ('objectKey' in target) {
+      // The CLI finds the scan, and its report names it. Nothing ran before, so the whole timeout is left.
+      gateTarget = target;
+      timeoutSeconds = inputs.timeoutSeconds;
     } else {
       // The timeout counts the upload, so the runner stops an upload that stalls.
-      const made = await scanNew(deps.cli, env, inputs.target, inputs.timeoutSeconds);
+      const made = await scanNew(deps.cli, env, target, inputs.timeoutSeconds);
       announce(made, deps);
-      scanId = made.id;
+      gateTarget = { scanId: made.id };
       link = made.url;
+      timeoutSeconds = deadline.secondsLeft(made.id);
     }
     const report = await scanGate(deps.cli, env, {
-      scanId,
+      target: gateTarget,
       failOn: inputs.failOn,
       ...(inputs.comparison ? { comparison: inputs.comparison } : {}),
-      timeoutSeconds: deadline.secondsLeft(scanId),
+      timeoutSeconds,
       outDir: deps.outDir,
     });
+    deps.setOutput('scan-id', report['scan-id']);
     deps.setOutput('object-id', report['object-id']);
     deps.setOutput('scan-url', report.url);
     deps.setOutput('scan-status', report.status);

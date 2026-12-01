@@ -282,7 +282,7 @@ describe('parseInputs', () => {
     it('refuses neither an object nor scan-id', () => {
       assert.throws(
         () => parseInputs(inputs({ ...CONNECTION, gate: 'true' })),
-        /The gate needs object-id or object-key, to upload an image, or scan-id/,
+        /The gate needs object-id or object-key, to upload an image, scan-id, to gate a scan made earlier, or object-key alone/,
       );
     });
 
@@ -334,6 +334,85 @@ describe('parseInputs', () => {
       assert.throws(
         () => parseInputs(inputs({ ...CONNECTION, gate: 'true', 'scan-id': 's', 'scan-type': 'linux' })),
         /scan-type goes with the upload of an image, not with scan-id/,
+      );
+    });
+  });
+
+  describe('gate: true by object key, without an upload', () => {
+    const BY_KEY = { ...CONNECTION, gate: 'true', 'object-key': 'gateway' };
+
+    it('gates the latest scan of the object, uploading nothing', () => {
+      const parsed = parseInputs(inputs(BY_KEY));
+      assert.deepEqual(parsed.mode === 'gate' && parsed.target, { objectKey: 'gateway' });
+    });
+
+    it('reads label, commit and find-timeout', () => {
+      const parsed = parseInputs(inputs({ ...BY_KEY, label: ' v1 ', commit: ' abc ', 'find-timeout': '5m' }));
+      assert.deepEqual(parsed.mode === 'gate' && parsed.target, {
+        objectKey: 'gateway',
+        label: 'v1',
+        commit: 'abc',
+        findTimeoutSeconds: 300,
+      });
+    });
+
+    it("defaults the commit to the pull request's head, as the upload does", () => {
+      const parsed = parseInputs(inputs(BY_KEY), { headSha: 'head' });
+      assert.deepEqual(parsed.mode === 'gate' && parsed.target, {
+        objectKey: 'gateway',
+        defaultCommit: 'head',
+      });
+    });
+
+    it('takes find-timeout 0, which looks once', () => {
+      const parsed = parseInputs(inputs({ ...BY_KEY, 'find-timeout': '0' }));
+      assert.equal(
+        parsed.mode === 'gate' && 'objectKey' in parsed.target && parsed.target.findTimeoutSeconds,
+        0,
+      );
+    });
+
+    it('refuses a find-timeout that is not a duration', () => {
+      assert.throws(
+        () => parseInputs(inputs({ ...BY_KEY, 'find-timeout': '2' })),
+        /Invalid find-timeout "2"/,
+      );
+    });
+
+    for (const name of ['object-name', 'build-vex', 'digest']) {
+      it(`refuses ${name}, which goes with an upload`, () => {
+        assert.throws(
+          () => parseInputs(inputs({ ...BY_KEY, [name]: 'x' })),
+          new RegExp(`^Error: ${name} goes with the upload of an image`),
+        );
+      });
+    }
+
+    it('still needs both file-path and scan-type for an upload', () => {
+      assert.throws(
+        () => parseInputs(inputs({ ...BY_KEY, 'file-path': 'image.tar' })),
+        /Input required and not supplied: scan-type/,
+      );
+    });
+
+    it('refuses object-id without an upload: the CLI finds a scan by key only', () => {
+      assert.throws(
+        () => parseInputs(inputs({ ...CONNECTION, gate: 'true', 'object-id': 'o' })),
+        /Input required and not supplied: scan-type/,
+      );
+    });
+
+    it('refuses find-timeout with an upload', () => {
+      assert.throws(
+        () => parseInputs(inputs({ ...GATE, 'find-timeout': '2m' })),
+        /^Error: find-timeout goes with the gate of the latest scan of object-key/,
+      );
+    });
+
+    it('refuses find-timeout with scan-id', () => {
+      assert.throws(
+        () => parseInputs(inputs({ ...CONNECTION, gate: 'true', 'scan-id': 's', 'find-timeout': '2m' })),
+        /^Error: find-timeout goes with/,
       );
     });
   });

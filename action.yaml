@@ -23,7 +23,7 @@ inputs:
     description: 'UUID of the Analyzer object to upload to. Set object-id or object-key, unless the gate takes scan-id'
     required: false
   object-key:
-    description: 'Key of the object to upload to, made when new, instead of object-id (lowercase words joined by hyphens, at most 63 characters)'
+    description: 'Key of the object to upload to, made when new, instead of object-id (lowercase words joined by hyphens, at most 63 characters). With gate true and neither file-path nor scan-type, the gate uploads nothing and gates the latest scan of the object of the commit, which another job uploaded (needs CLI v1.2.0 or later)'
     required: false
   object-name:
     description: 'Name of the object when object-key is new. Defaults to the key'
@@ -31,10 +31,10 @@ inputs:
 
   # Scan
   scan-type:
-    description: 'Type of image: docker or linux. Not with scan-id'
+    description: 'Type of image: docker or linux. Not with scan-id, nor when the gate takes the latest scan of object-key'
     required: false
   file-path:
-    description: 'Path to the image to scan. Not with scan-id'
+    description: 'Path to the image to scan. Not with scan-id, nor when the gate takes the latest scan of object-key'
     required: false
   build-vex:
     description: 'Path to the CycloneDX VEX of the build, one JSON object of at most 64 MiB, sent before the image. A CVE it marks not_affected or resolved counts as unreachable. Not with scan-id'
@@ -42,10 +42,10 @@ inputs:
 
   # Version of the scan
   label:
-    description: 'Version label the scan records, such as v1.2.0 or the branch. Passed to analyzer scan new only when set; needs CLI v1.2.0 or later (the default); v1.1.0 refuses it. Not with scan-id'
+    description: 'Version label the scan records, such as v1.2.0 or the branch. Passed to analyzer scan new only when set; needs CLI v1.2.0 or later (the default); v1.1.0 refuses it. When the gate takes the latest scan of object-key, the label that scan must have. Not with scan-id'
     required: false
   commit:
-    description: "Commit the scan records. On a pull_request or pull_request_target event, defaults to the pull request's head commit, given to the CLI as GITHUB_SHA, which CLI v1.2.0 and later read and v1.1.0 ignores. Otherwise the CLI reads the runner's GITHUB_SHA. Passed as --commit only when set, which needs CLI v1.2.0 or later (the default). Not with scan-id"
+    description: "Commit the scan records. On a pull_request or pull_request_target event, defaults to the pull request's head commit, given to the CLI as GITHUB_SHA, which CLI v1.2.0 and later read and v1.1.0 ignores. Otherwise the CLI reads the runner's GITHUB_SHA. Passed as --commit only when set, which needs CLI v1.2.0 or later (the default). When the gate takes the latest scan of object-key, the commit whose scan it gates, with the same default. Not with scan-id"
     required: false
   digest:
     description: 'Image digest the scan records, such as sha256:... Passed to analyzer scan new only when set; needs CLI v1.2.0 or later (the default). Not with scan-id'
@@ -69,6 +69,9 @@ inputs:
     description: 'Gate: what blocks. fix-now, the default since v3, blocks on any fix-now CVE (reachable and dangerous), whatever its severity; it needs CLI v1.2.0 or later and a server that sends the fix-now count, and an older one exits 2, no decision, which fails the step. critical (the default of v2), high, medium or low: the lowest severity that blocks when reachable or unresolved. none reports only, for pipelines that gate on something else: no CVE fails the step, and blocking is 0'
     required: false
     default: 'fix-now'
+  find-timeout:
+    description: 'Gate by object-key without an upload: how long the CLI looks again for the scan of the commit while it is not listed yet, such as 2m, or 0 to look once. Defaults to the CLI default, 2m. Needs CLI v1.2.0 or later'
+    required: false
   fail-on-new:
     description: 'Gate: compare the scan with base-scan, and fail on a new CVE at this severity or above that is reachable or unresolved: critical, high, medium or low. Empty (the default) compares nothing. Needs base-scan, and CLI v1.2.0 or later. Sets new, fixed, remaining and new-blocking'
     required: false

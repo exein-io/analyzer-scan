@@ -31827,6 +31827,40 @@ const UPLOAD_INPUTS = [
     'build-vex',
     ...VERSION_INPUTS,
 ];
+/** `find-timeout`: a duration, or `0`, which looks once. In seconds. */
+function parseFindTimeout(value) {
+    if (value.trim() === '0') {
+        return 0;
+    }
+    try {
+        return parseDuration(value);
+    }
+    catch {
+        throw new Error(`Invalid find-timeout "${value}". Use a duration such as 2m or 90s, or 0 to look once`);
+    }
+}
+/**
+ * `gate: true` with `object-key` and neither `file-path` nor `scan-type`: gate the latest scan of the object, of
+ * the commit, that another job uploaded.
+ */
+function parseLatest(getInput, defaults) {
+    for (const name of ['object-id', 'object-name', 'build-vex', 'digest']) {
+        if (getInput(name)) {
+            throw new Error(`${name} goes with the upload of an image. Without file-path and scan-type, the gate gates the latest scan of object-key, and uploads nothing`);
+        }
+    }
+    const label = getInput('label').trim();
+    const commit = getInput('commit').trim();
+    const findTimeout = getInput('find-timeout').trim();
+    const defaultCommit = commit ? undefined : defaults.headSha;
+    return {
+        objectKey: getInput('object-key'),
+        ...(label ? { label } : {}),
+        ...(commit ? { commit } : {}),
+        ...(defaultCommit ? { defaultCommit } : {}),
+        ...(findTimeout ? { findTimeoutSeconds: parseFindTimeout(findTimeout) } : {}),
+    };
+}
 /** `5h30m`, `90m`, `45s`: hours, minutes and seconds, in that order, each optional. In seconds. */
 function parseDuration(value) {
     const match = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(value.trim());
@@ -31862,7 +31896,7 @@ function parseObject(getInput, mode) {
         return name ? { key, name } : { key };
     }
     throw new Error(mode === 'gate'
-        ? 'The gate needs object-id or object-key, to upload an image, or scan-id, to gate a scan made earlier'
+        ? 'The gate needs object-id or object-key, to upload an image, scan-id, to gate a scan made earlier, or object-key alone, to gate the latest scan of the object'
         : 'Set object-id or object-key: the object to upload the image to');
 }
 function parseUpload(getInput, mode, defaults) {
@@ -31946,8 +31980,15 @@ function parseInputs(getInput, defaults = {}) {
         if (comparison) {
             gate.comparison = comparison;
         }
+        const byKey = getInput('object-key') && !getInput('file-path') && !getInput('scan-type');
+        if (!byKey && getInput('find-timeout')) {
+            throw new Error('find-timeout goes with the gate of the latest scan of object-key: without file-path, scan-type and scan-id');
+        }
         if (!scanId) {
-            return { ...gate, target: parseUpload(getInput, mode, defaults) };
+            return {
+                ...gate,
+                target: byKey ? parseLatest(getInput, defaults) : parseUpload(getInput, mode, defaults),
+            };
         }
         if (getInput('object-id') || getInput('object-key') || getInput('object-name')) {
             throw new Error('Set object-id or object-key (with object-name) to upload an image, or scan-id to gate a scan made earlier, not both');
@@ -32168,13 +32209,24 @@ async function scanStatus(cli, env, scanId, timeoutSeconds) {
     }
     return scan;
 }
-function scanGateArgs({ scanId, failOn, comparison, timeoutSeconds, outDir }) {
+function targetArgs(target) {
+    if ('scanId' in target) {
+        return ['--scan', target.scanId];
+    }
+    return [
+        '--object-key',
+        target.objectKey,
+        ...(target.commit ? ['--commit', target.commit] : []),
+        ...(target.label ? ['--label', target.label] : []),
+        ...(target.findTimeoutSeconds !== undefined ? ['--find-timeout', `${target.findTimeoutSeconds}s`] : []),
+    ];
+}
+function scanGateArgs({ target, failOn, comparison, timeoutSeconds, outDir }) {
     // Whole seconds, so the CLI reads the duration exactly as the action did.
     return [
         'scan',
         'gate',
-        '--scan',
-        scanId,
+        ...targetArgs(target),
         '--fail-on',
         failOn,
         '--timeout',
@@ -32189,7 +32241,10 @@ function scanGateArgs({ scanId, failOn, comparison, timeoutSeconds, outDir }) {
  * and decides. The exit code is the decision, so `passed` follows it.
  */
 async function scanGate(cli, env, args) {
-    const { code, json } = await run(cli, env, scanGateArgs(args), [EXIT_DONE, EXIT_GATE_FAILED]);
+    // By object key, the CLI reads the commit from GITHUB_SHA, as scan new does, so both jobs name one commit.
+    const { target } = args;
+    const gateEnv = 'objectKey' in target && target.defaultCommit ? { ...env, GITHUB_SHA: target.defaultCommit } : env;
+    const { code, json } = await run(cli, gateEnv, scanGateArgs(args), [EXIT_DONE, EXIT_GATE_FAILED]);
     const report = json;
     if (typeof report.passed !== 'boolean' || !Array.isArray(report.failures)) {
         throw new CliError(code, `analyzer scan gate printed no decision: ${JSON.stringify(json)}`);
@@ -32517,35 +32572,46 @@ async function runMode(inputs, deps) {
     }
 }
 /**
- * `gate: true`: uploads the image (or takes a scan made earlier), then runs `analyzer scan gate`, which waits
- * until the scan finishes and its CVE classification settles, downloads the SBOM, VEX and report, and decides.
+ * `gate: true`: uploads the image (or takes a scan made earlier, or the latest scan of an object key's commit),
+ * then runs `analyzer scan gate`, which waits until the scan finishes and its CVE classification settles,
+ * downloads the SBOM, VEX and report, and decides.
  */
 async function runGate(inputs, deps) {
     const deadline = new Deadline(deps, inputs.timeoutSeconds);
     const env = cliEnv(inputs.apiKey, inputs.apiUrl);
+    const { target } = inputs;
     // The comment's key: the object as the inputs name it. With scan-id, the object of the scan, once known.
-    let key = 'scanId' in inputs.target ? undefined : objectName(inputs.target);
+    let key = 'scanId' in target ? undefined : 'objectKey' in target ? target.objectKey : objectName(target);
     let link;
     try {
-        let scanId;
-        if ('scanId' in inputs.target) {
-            scanId = inputs.target.scanId;
-            deps.setOutput('scan-id', scanId);
+        let gateTarget;
+        let timeoutSeconds;
+        if ('scanId' in target) {
+            gateTarget = target;
+            deps.setOutput('scan-id', target.scanId);
+            timeoutSeconds = deadline.secondsLeft(target.scanId);
+        }
+        else if ('objectKey' in target) {
+            // The CLI finds the scan, and its report names it. Nothing ran before, so the whole timeout is left.
+            gateTarget = target;
+            timeoutSeconds = inputs.timeoutSeconds;
         }
         else {
             // The timeout counts the upload, so the runner stops an upload that stalls.
-            const made = await scanNew(deps.cli, env, inputs.target, inputs.timeoutSeconds);
+            const made = await scanNew(deps.cli, env, target, inputs.timeoutSeconds);
             announce(made, deps);
-            scanId = made.id;
+            gateTarget = { scanId: made.id };
             link = made.url;
+            timeoutSeconds = deadline.secondsLeft(made.id);
         }
         const report = await scanGate(deps.cli, env, {
-            scanId,
+            target: gateTarget,
             failOn: inputs.failOn,
             ...(inputs.comparison ? { comparison: inputs.comparison } : {}),
-            timeoutSeconds: deadline.secondsLeft(scanId),
+            timeoutSeconds,
             outDir: deps.outDir,
         });
+        deps.setOutput('scan-id', report['scan-id']);
         deps.setOutput('object-id', report['object-id']);
         deps.setOutput('scan-url', report.url);
         deps.setOutput('scan-status', report.status);

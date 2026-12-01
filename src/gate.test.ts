@@ -514,6 +514,61 @@ describe('gate: true', () => {
     });
   });
 
+  describe('the latest scan of an object key, without an upload', () => {
+    const target = { objectKey: 'gateway-firmware', commit: 'abc', label: 'v1', findTimeoutSeconds: 300 };
+
+    it('runs scan gate only, by object key, with commit, label and find-timeout', async () => {
+      const r = await run(gate({ target }));
+      assert.deepEqual(commands(r), ['scan gate']);
+      assert.deepEqual(r.calls[0].args.slice(0, 10), [
+        'scan',
+        'gate',
+        '--object-key',
+        'gateway-firmware',
+        '--commit',
+        'abc',
+        '--label',
+        'v1',
+        '--find-timeout',
+        '300s',
+      ]);
+    });
+
+    it('gives the CLI the whole timeout', async () => {
+      const r = await run(gate({ target: { objectKey: 'gateway-firmware' } }));
+      const args = r.calls[0].args;
+      assert.equal(args[args.indexOf('--timeout') + 1], '19800s');
+      assert.ok(!args.includes('--find-timeout'));
+    });
+
+    it("gives the CLI the pull request's head as GITHUB_SHA, so it finds the scan the upload job made", async () => {
+      const r = await run(gate({ target: { objectKey: 'gateway-firmware', defaultCommit: 'head' } }));
+      assert.equal(r.calls[0].env.GITHUB_SHA, 'head');
+      assert.ok(!r.calls[0].args.includes('--commit'));
+    });
+
+    it('outputs the scan id the CLI found', async () => {
+      const r = await run(gate({ target }));
+      assert.equal(r.outputs.get('scan-id'), SCAN_ID);
+      assert.equal(r.outputs.get('scan-url'), SCAN_URL);
+    });
+
+    it('comments under the object key', async () => {
+      const r = await run(gate({ target }));
+      assert.equal(r.comments[0].key, 'gateway-firmware');
+    });
+
+    it('comments the error of a scan not found, under the object key', async () => {
+      const error = 'No scan of commit abc on gateway-firmware after 5m';
+      const r = await run(gate({ target }), { gate: noResult(error) });
+      assert.equal(r.error?.message, error);
+      assert.deepEqual(r.comments, [
+        { key: 'gateway-firmware', body: renderErrorSummary(error, undefined, 'gateway-firmware') },
+      ]);
+      assert.equal(r.outputs.has('scan-id'), false);
+    });
+  });
+
   describe('the comparison with a base scan', () => {
     const BASE_SCAN = '33333333-3333-4333-8333-333333333333';
     const comparison = {

@@ -6,6 +6,7 @@ import {
   formatSeconds,
   type Comparison,
   type FailOn,
+  type LatestOfObject,
   type Severity,
   type Upload,
 } from './inputs.js';
@@ -369,20 +370,33 @@ export async function scanStatus(
 }
 
 export interface GateArgs {
-  scanId: string;
+  /** The scan by its id, or the latest scan of an object's commit (`--object-key`, CLI v1.2.0). */
+  target: { scanId: string } | LatestOfObject;
   failOn: FailOn;
   comparison?: Comparison;
   timeoutSeconds: number;
   outDir: string;
 }
 
-function scanGateArgs({ scanId, failOn, comparison, timeoutSeconds, outDir }: GateArgs): string[] {
+function targetArgs(target: GateArgs['target']): string[] {
+  if ('scanId' in target) {
+    return ['--scan', target.scanId];
+  }
+  return [
+    '--object-key',
+    target.objectKey,
+    ...(target.commit ? ['--commit', target.commit] : []),
+    ...(target.label ? ['--label', target.label] : []),
+    ...(target.findTimeoutSeconds !== undefined ? ['--find-timeout', `${target.findTimeoutSeconds}s`] : []),
+  ];
+}
+
+function scanGateArgs({ target, failOn, comparison, timeoutSeconds, outDir }: GateArgs): string[] {
   // Whole seconds, so the CLI reads the duration exactly as the action did.
   return [
     'scan',
     'gate',
-    '--scan',
-    scanId,
+    ...targetArgs(target),
     '--fail-on',
     failOn,
     '--timeout',
@@ -398,7 +412,11 @@ function scanGateArgs({ scanId, failOn, comparison, timeoutSeconds, outDir }: Ga
  * and decides. The exit code is the decision, so `passed` follows it.
  */
 export async function scanGate(cli: CliRunner, env: CliEnv, args: GateArgs): Promise<GateReport> {
-  const { code, json } = await run(cli, env, scanGateArgs(args), [EXIT_DONE, EXIT_GATE_FAILED]);
+  // By object key, the CLI reads the commit from GITHUB_SHA, as scan new does, so both jobs name one commit.
+  const { target } = args;
+  const gateEnv =
+    'objectKey' in target && target.defaultCommit ? { ...env, GITHUB_SHA: target.defaultCommit } : env;
+  const { code, json } = await run(cli, gateEnv, scanGateArgs(args), [EXIT_DONE, EXIT_GATE_FAILED]);
   const report = json as GateReport;
   if (typeof report.passed !== 'boolean' || !Array.isArray(report.failures)) {
     throw new CliError(code, `analyzer scan gate printed no decision: ${JSON.stringify(json)}`);
