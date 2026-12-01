@@ -270,7 +270,7 @@ export async function scanNew(
   upload: Upload,
   timeoutSeconds?: number,
 ): Promise<NewScan> {
-  // A CLI with version support reads the commit from GITHUB_SHA; v1.1.0 ignores it.
+  // CLI v1.2.0 and later read the commit from GITHUB_SHA; v1.1.0 ignores it.
   const newEnv = upload.defaultCommit ? { ...env, GITHUB_SHA: upload.defaultCommit } : env;
   const { json } = await run(cli, newEnv, scanNewArgs(upload), [EXIT_DONE], timeoutSeconds);
   const scan = json as NewScan;

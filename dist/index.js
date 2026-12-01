@@ -31792,7 +31792,7 @@ const FAIL_ON_SEVERITIES = ['critical', 'high', 'medium', 'low'];
  */
 const FAIL_ON_VALUES = [...FAIL_ON_SEVERITIES, 'fix-now', 'none'];
 /** The Analyzer CLI release this major of the action is built for. */
-const DEFAULT_CLI_VERSION = 'v1.1.0';
+const DEFAULT_CLI_VERSION = 'v1.2.0';
 function parseMode(value) {
     switch (value.trim().toLowerCase()) {
         case '':
@@ -32088,7 +32088,7 @@ function scanNewArgs(upload) {
 }
 /** `analyzer scan new`: uploads the image, which starts a scan. The runner stops it after `timeoutSeconds`. */
 async function scanNew(cli, env, upload, timeoutSeconds) {
-    // A CLI with version support reads the commit from GITHUB_SHA; v1.1.0 ignores it.
+    // CLI v1.2.0 and later read the commit from GITHUB_SHA; v1.1.0 ignores it.
     const newEnv = upload.defaultCommit ? { ...env, GITHUB_SHA: upload.defaultCommit } : env;
     const { json } = await run(cli, newEnv, scanNewArgs(upload), [EXIT_DONE], timeoutSeconds);
     const scan = json;

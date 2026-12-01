@@ -20,7 +20,7 @@ The action is a thin wrapper around the [Analyzer CLI](https://github.com/exein-
 v2 runs the Analyzer CLI v1, which talks to the Analyzer v2 API only. That brings these breaking changes:
 
 - `scan-type` takes `docker` or `linux`. ESP-IDF (`idf`) and SBOM (`sbom`) scans stay on `analyzer-scan@v1`.
-- `cli-version` defaults to a CLI v1 release instead of `latest`: `v1.0.0` in v2.0.0, `v1.1.0` since. A 0.x CLI does not work with v2.
+- `cli-version` defaults to a CLI v1 release instead of `latest`: `v1.0.0` in v2.0.0, `v1.1.0` in v2.0.1. A 0.x CLI does not work with v2.
 - The API picks the analyses of a scan by its type. v1 passed a fixed list per type.
 - `download-report` and `download-sbom` removed: use `gate: 'true'` with `fail-on: none`, which waits for the scan and [downloads the SBOM, VEX and report](#download-the-report-sbom-and-vex) without failing on CVEs. A step that still sets either one to `true` fails at once with that hint.
 
@@ -440,9 +440,9 @@ A comment that fails only warns, and never fails the step: a token without `pull
 
 ### The version of a scan
 
-A scan can record the version it scanned: a label, a commit and an image digest. The `label`, `commit` and `digest` inputs pass them to `analyzer scan new` as `--label`, `--commit` and `--digest`, each only when set. The flags need an Analyzer CLI release with version support, which is newer than the default `cli-version` (`v1.1.0`): v1.1.0 refuses them, and the step fails.
+A scan can record the version it scanned: a label, a commit and an image digest. The `label`, `commit` and `digest` inputs pass them to `analyzer scan new` as `--label`, `--commit` and `--digest`, each only when set. The flags need Analyzer CLI v1.2.0 or later, the default `cli-version`. An older CLI, such as v1.1.0, refuses them, and the step fails.
 
-Without `label`, a CLI with version support records the branch, or the pull request's branch on a pull request event. Without `commit`, it records the runner's `GITHUB_SHA`. On a `pull_request` event, `GITHUB_SHA` is the merge commit GitHub makes for the run, not a commit of the branch. So on `pull_request` and `pull_request_target` events, the action gives the CLI the pull request's head commit as `GITHUB_SHA` instead, the commit the gate and its comment are about. CLI v1.1.0 ignores it, so this works with the default `cli-version` too.
+Without `label`, the CLI records the branch, or the pull request's branch on a pull request event. Without `commit`, it records the runner's `GITHUB_SHA`. On a `pull_request` event, `GITHUB_SHA` is the merge commit GitHub makes for the run, not a commit of the branch. So on `pull_request` and `pull_request_target` events, the action gives the CLI the pull request's head commit as `GITHUB_SHA` instead, the commit the gate and its comment are about. CLI v1.1.0 ignores it, so this also works with a `cli-version` pinned to v1.1.0.
 
 ```yaml
 - uses: exein-io/analyzer-scan@v2
@@ -453,7 +453,6 @@ Without `label`, a CLI with version support records the branch, or the pull requ
     scan-type: linux
     file-path: build/firmware.tar.gz
     label: v1.2.0
-    cli-version: <a CLI release with version support> # the default v1.1.0 doesn't take --label
 ```
 
 ### How the gate decides
@@ -473,10 +472,9 @@ With `fail-on: fix-now`, the gate counts the scan's fix-now CVEs instead of a se
     scan-type: linux
     file-path: build/firmware.tar.gz
     fail-on: fix-now
-    cli-version: <a CLI release with fix-now> # the default v1.1.0 doesn't take fix-now
 ```
 
-`fix-now` needs an Analyzer CLI release that has the fix-now gate, which is newer than the default `cli-version` (`v1.1.0`) and still in progress, and a server that sends the fix-now count. An older CLI refuses `--fail-on fix-now`. On a server that sends no fix-now count, the CLI waits for the scan to finish and its classification to settle, which can take hours, and then can't decide. Either way, the gate exits 2 and the step fails with the CLI's error as a gate with no result, not as a failed gate: no `scan-status` is set. A scan that ended `error` or `canceled` is the exception: it fails the gate on its status alone, with `scan-status` set and `blocking` empty. Until both are in place, gate on a severity, such as `fail-on: critical`.
+`fix-now` needs Analyzer CLI v1.2.0 or later, the default `cli-version`, and a server that sends the fix-now count. An older CLI refuses `--fail-on fix-now`. On a server that sends no fix-now count, the CLI waits for the scan to finish and its classification to settle, which can take hours, and then can't decide. Either way, the gate exits 2 and the step fails with the CLI's error as a gate with no result, not as a failed gate: no `scan-status` is set. A scan that ended `error` or `canceled` is the exception: it fails the gate on its status alone, with `scan-status` set and `blocking` empty. On such a server, gate on a severity, such as `fail-on: critical`.
 
 Docker images are not classified for reachability yet. Until they are, each CVE of a Docker scan counts as unresolved, so every one at `fail-on` or above blocks.
 
@@ -506,10 +504,10 @@ The SBOM, VEX and report land in the working directory as `<scan-id>-sbom.json`,
 | `scan-type` | yes, unless `scan-id` | — | `docker` or `linux`. Not with `scan-id` |
 | `file-path` | yes, unless `scan-id` | — | Path to the image. Not with `scan-id` |
 | `build-vex` | no | — | Path to the [build's CycloneDX VEX](#send-the-builds-vex), one JSON object of at most 64 MiB, sent before the image. A CVE it marks `not_affected` or `resolved` counts as unreachable. Not with `scan-id` |
-| `label` | no | — | Version label the scan records, such as `v1.2.0` or the branch. Passed to `analyzer scan new` only when set, and needs a CLI with [version support](#the-version-of-a-scan). Not with `scan-id` |
+| `label` | no | — | Version label the scan records, such as `v1.2.0` or the branch. Passed to `analyzer scan new` only when set, and needs CLI v1.2.0 or later ([version support](#the-version-of-a-scan)). Not with `scan-id` |
 | `commit` | no | the pull request's head on a pull request event | Commit the scan records. See [the version of a scan](#the-version-of-a-scan). Not with `scan-id` |
-| `digest` | no | — | Image digest the scan records, such as `sha256:…`. Passed to `analyzer scan new` only when set, and needs a CLI with [version support](#the-version-of-a-scan). Not with `scan-id` |
-| `cli-version` | no | `v1.1.0` | [Analyzer CLI](https://github.com/exein-io/homebrew-tools) release to run. v2 of this action needs CLI v1 |
+| `digest` | no | — | Image digest the scan records, such as `sha256:…`. Passed to `analyzer scan new` only when set, and needs CLI v1.2.0 or later ([version support](#the-version-of-a-scan)). Not with `scan-id` |
+| `cli-version` | no | `v1.2.0` | [Analyzer CLI](https://github.com/exein-io/homebrew-tools) release to run. v2 of this action needs CLI v1. An older CLI than v1.2.0 refuses the inputs that need it |
 | `timeout` | no | `5h30m` | How long the step waits for the scan, counted from its start, such as `5h30m`, `90m` or `45s`. Read by the gate, and by `gate: status`, which waits 20m at most. `gate: false` doesn't wait. Keep it under the job's `timeout-minutes`, so the step can report the scan id |
 
 Release gate inputs:
@@ -518,7 +516,7 @@ Release gate inputs:
 |---|---|---|---|
 | `gate` | no | `false` | `false` only uploads the image, for a later gate with `scan-id`. `true` runs the [release gate](#release-gate). `status` [checks the scan](#check-a-scan) of `scan-id`, and fails only when it can't read it |
 | `scan-id` | with `gate: status` | — | Gate this scan made earlier instead of uploading an image, with `gate: 'true'`. The scan to check, with `gate: status` |
-| `fail-on` | no | `critical` | Lowest severity that blocks: `critical`, `high`, `medium`, or `low`. [`fix-now`](#gate-on-fix-now) blocks on any fix-now CVE, whatever its severity, and needs a newer CLI and server: an older one gives no result. `none` reports only, for pipelines that gate on something else: no CVE fails the step, and `blocking` is `0`. Read only by `gate: 'true'` |
+| `fail-on` | no | `critical` | Lowest severity that blocks: `critical`, `high`, `medium`, or `low`. [`fix-now`](#gate-on-fix-now) blocks on any fix-now CVE, whatever its severity, and needs CLI v1.2.0 or later and a server that sends the fix-now count: an older one gives no result. `none` reports only, for pipelines that gate on something else: no CVE fails the step, and `blocking` is `0`. Read only by `gate: 'true'` |
 | `pr-comment` | no | `true` | On a `pull_request` event, [comment the gate's result](#pull-request-comment) on the pull request, one comment per object, updated on each run. `false` turns it off. Read only by `gate: 'true'` |
 | `github-token` | no | `${{ github.token }}` | Token for the pull request comment. It needs `pull-requests: write` |
 
