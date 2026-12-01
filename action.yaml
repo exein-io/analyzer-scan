@@ -66,9 +66,9 @@ inputs:
     description: 'Gate: gate this scan made earlier instead of uploading an image. gate status needs it, as the scan to check'
     required: false
   fail-on:
-    description: 'Gate: lowest severity that blocks: critical, high, medium, or low. fix-now blocks on any fix-now CVE (reachable and dangerous), whatever its severity; it needs a CLI and server that send the fix-now count, and an older one exits 2, no decision, which fails the step. none reports only, for pipelines that gate on something else: no CVE fails the step, and blocking is 0'
+    description: 'Gate: what blocks. fix-now, the default since v3, blocks on any fix-now CVE (reachable and dangerous), whatever its severity; it needs CLI v1.2.0 or later and a server that sends the fix-now count, and an older one exits 2, no decision, which fails the step. critical (the default of v2), high, medium or low: the lowest severity that blocks when reachable or unresolved. none reports only, for pipelines that gate on something else: no CVE fails the step, and blocking is 0'
     required: false
-    default: 'critical'
+    default: 'fix-now'
   timeout:
     description: 'How long the step waits for the scan, counted from its start, such as 5h30m, 90m or 45s. Read by the gate, and by gate status, which waits 20m at most. gate false does not wait'
     required: false

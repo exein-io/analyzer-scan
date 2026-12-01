@@ -214,7 +214,7 @@ describe('parseInputs', () => {
         cliVersion: 'v1.2.0',
         timeoutSeconds: 19_800,
         mode: 'gate',
-        failOn: 'critical',
+        failOn: 'fix-now',
         target: { object: { key: 'gateway' }, scanType: 'linux', filePath: 'image.tar' },
       });
     });
@@ -229,6 +229,16 @@ describe('parseInputs', () => {
     it('reads the timeout', () => {
       const parsed = parseInputs(inputs({ ...GATE, timeout: '90m' }));
       assert.equal(parsed.mode === 'gate' && parsed.timeoutSeconds, 5_400);
+    });
+
+    it('gates on fix-now by default', () => {
+      const parsed = parseInputs(inputs(GATE));
+      assert.equal(parsed.mode === 'gate' && parsed.failOn, 'fix-now');
+    });
+
+    it('keeps fail-on critical, the default of v2, when it is set', () => {
+      const parsed = parseInputs(inputs({ ...GATE, 'fail-on': 'critical' }));
+      assert.equal(parsed.mode === 'gate' && parsed.failOn, 'critical');
     });
 
     it('reads fail-on in any case', () => {

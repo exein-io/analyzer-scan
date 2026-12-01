@@ -31791,6 +31791,11 @@ const FAIL_ON_SEVERITIES = ['critical', 'high', 'medium', 'low'];
  * server that send the fix-now count), or `none`, which only reports.
  */
 const FAIL_ON_VALUES = [...FAIL_ON_SEVERITIES, 'fix-now', 'none'];
+/**
+ * What `fail-on` gates on when unset: the fix-now CVEs (RFC D6, ADR D-083). v2 gated on `critical`, which still works
+ * when set.
+ */
+const DEFAULT_FAIL_ON = 'fix-now';
 /** The Analyzer CLI release this major of the action is built for. */
 const DEFAULT_CLI_VERSION = 'v1.2.0';
 function parseMode(value) {
@@ -31883,7 +31888,7 @@ function parseUpload(getInput, mode, defaults) {
     };
 }
 function parseFailOn(value) {
-    const failOn = (value || 'critical').toLowerCase();
+    const failOn = (value.trim() || DEFAULT_FAIL_ON).toLowerCase();
     if (!FAIL_ON_VALUES.includes(failOn)) {
         throw new Error(`Invalid fail-on "${failOn}". Must be one of: ${FAIL_ON_VALUES.join(', ')}`);
     }

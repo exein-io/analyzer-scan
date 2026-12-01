@@ -16,6 +16,12 @@ export const FAIL_ON_VALUES = [...FAIL_ON_SEVERITIES, 'fix-now', 'none'] as cons
 
 export type FailOn = (typeof FAIL_ON_VALUES)[number];
 
+/**
+ * What `fail-on` gates on when unset: the fix-now CVEs (RFC D6, ADR D-083). v2 gated on `critical`, which still works
+ * when set.
+ */
+export const DEFAULT_FAIL_ON: FailOn = 'fix-now';
+
 /** The Analyzer CLI release this major of the action is built for. */
 export const DEFAULT_CLI_VERSION = 'v1.2.0';
 
@@ -188,7 +194,7 @@ function parseUpload(getInput: GetInput, mode: Mode, defaults: EventDefaults): U
 }
 
 function parseFailOn(value: string): FailOn {
-  const failOn = (value || 'critical').toLowerCase();
+  const failOn = (value.trim() || DEFAULT_FAIL_ON).toLowerCase();
   if (!FAIL_ON_VALUES.includes(failOn as FailOn)) {
     throw new Error(`Invalid fail-on "${failOn}". Must be one of: ${FAIL_ON_VALUES.join(', ')}`);
   }
