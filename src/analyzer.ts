@@ -92,6 +92,8 @@ export interface ComparisonReport {
   /** The new CVEs at `fail-on-new` or above that are reachable or unresolved. */
   'blocking-new'?: number | null;
   'fail-on-new'?: Severity | null;
+  /** Why the scans were not compared, such as a scan that did not succeed; the counts are then null. */
+  'not-compared-reason'?: string | null;
 }
 
 /** The comparison of a report, read leniently: each count that is not a number is left out. */
@@ -102,6 +104,7 @@ export interface ComparisonCounts {
   remaining?: number;
   blockingNew?: number;
   failOnNew?: Severity;
+  notComparedReason?: string;
 }
 
 function readTotal(value: unknown): number | undefined {
@@ -134,6 +137,10 @@ export function readComparison(body: unknown): ComparisonCounts | undefined {
   const failOnNew = c['fail-on-new'];
   if (FAIL_ON_SEVERITIES.includes(failOnNew as Severity)) {
     counts.failOnNew = failOnNew as Severity;
+  }
+  const reason = c['not-compared-reason'];
+  if (typeof reason === 'string' && reason) {
+    counts.notComparedReason = reason;
   }
   return counts;
 }

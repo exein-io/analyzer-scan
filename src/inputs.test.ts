@@ -372,6 +372,16 @@ describe('parseInputs', () => {
       );
     });
 
+    for (const zero of ['0s', '0m', '0h0m0s']) {
+      it(`takes find-timeout ${zero}, which looks once too`, () => {
+        const parsed = parseInputs(inputs({ ...BY_KEY, 'find-timeout': zero }));
+        assert.equal(
+          parsed.mode === 'gate' && 'objectKey' in parsed.target && parsed.target.findTimeoutSeconds,
+          0,
+        );
+      });
+    }
+
     it('refuses a find-timeout that is not a duration', () => {
       assert.throws(
         () => parseInputs(inputs({ ...BY_KEY, 'find-timeout': '2' })),

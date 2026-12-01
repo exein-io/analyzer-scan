@@ -149,6 +149,11 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
       // The CLI finds the scan, and its report names it. Nothing ran before, so the whole timeout is left.
       gateTarget = target;
       timeoutSeconds = inputs.timeoutSeconds;
+      // Said in the log, since an empty file-path and scan-type pick this mode.
+      deps.log.info(
+        `No file-path or scan-type, so nothing is uploaded: gating the latest scan of object-key ${target.objectKey}` +
+          `${target.commit ? ` of commit ${target.commit}` : ' of this commit'}`,
+      );
     } else {
       // The timeout counts the upload, so the runner stops an upload that stalls.
       const made = await scanNew(deps.cli, env, target, inputs.timeoutSeconds);
@@ -364,7 +369,8 @@ export function renderComparisonLine(c: ComparisonCounts): string {
     .map((list) => `${c[list]} ${list}`);
   return (
     `New ${severities}: ${blocking} against base scan ${codeSpan(c.baseScan)}` +
-    `${totals.length > 0 ? ` (all severities: ${totals.join(', ')})` : ''}.`
+    `${totals.length > 0 ? ` (all severities: ${totals.join(', ')})` : ''}.` +
+    (c.notComparedReason ? ` Not compared: ${c.notComparedReason}.` : '')
   );
 }
 

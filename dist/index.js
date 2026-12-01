@@ -31827,9 +31827,10 @@ const UPLOAD_INPUTS = [
     'build-vex',
     ...VERSION_INPUTS,
 ];
-/** `find-timeout`: a duration, or `0`, which looks once. In seconds. */
+/** `find-timeout`: a duration, or `0` (or `0s`, as the CLI takes it), which looks once. In seconds. */
 function parseFindTimeout(value) {
-    if (value.trim() === '0') {
+    const v = value.trim();
+    if (v && /^(?:0+h)?(?:0+m)?(?:0+s)?$|^0+$/.test(v)) {
         return 0;
     }
     try {
@@ -32083,6 +32084,10 @@ function readComparison(body) {
     const failOnNew = c['fail-on-new'];
     if (FAIL_ON_SEVERITIES.includes(failOnNew)) {
         counts.failOnNew = failOnNew;
+    }
+    const reason = c['not-compared-reason'];
+    if (typeof reason === 'string' && reason) {
+        counts.notComparedReason = reason;
     }
     return counts;
 }
@@ -32600,6 +32605,9 @@ async function runGate(inputs, deps) {
             // The CLI finds the scan, and its report names it. Nothing ran before, so the whole timeout is left.
             gateTarget = target;
             timeoutSeconds = inputs.timeoutSeconds;
+            // Said in the log, since an empty file-path and scan-type pick this mode.
+            deps.log.info(`No file-path or scan-type, so nothing is uploaded: gating the latest scan of object-key ${target.objectKey}` +
+                `${target.commit ? ` of commit ${target.commit}` : ' of this commit'}`);
         }
         else {
             // The timeout counts the upload, so the runner stops an upload that stalls.
@@ -32790,7 +32798,8 @@ function renderComparisonLine(c) {
         .filter((list) => c[list] !== undefined)
         .map((list) => `${c[list]} ${list}`);
     return (`New ${severities}: ${blocking} against base scan ${codeSpan(c.baseScan)}` +
-        `${totals.length > 0 ? ` (all severities: ${totals.join(', ')})` : ''}.`);
+        `${totals.length > 0 ? ` (all severities: ${totals.join(', ')})` : ''}.` +
+        (c.notComparedReason ? ` Not compared: ${c.notComparedReason}.` : ''));
 }
 /** The object as the inputs name it: its key, or its id. */
 function objectName(upload) {

@@ -547,6 +547,11 @@ describe('gate: true', () => {
       assert.ok(!r.calls[0].args.includes('--commit'));
     });
 
+    it('says in the log that it uploads nothing', async () => {
+      const r = await run(gate({ target }));
+      assert.ok(r.infos.some((m) => m.includes('nothing is uploaded') && m.includes('gateway-firmware')));
+    });
+
     it('outputs the scan id the CLI found', async () => {
       const r = await run(gate({ target }));
       assert.equal(r.outputs.get('scan-id'), SCAN_ID);
@@ -1414,6 +1419,17 @@ describe('renderComparisonLine', () => {
     assert.equal(
       renderComparisonLine({ baseScan: 'b', blockingNew: 0, failOnNew: 'high', fixed: 4 }),
       'New critical/high: 0 against base scan `b` (all severities: 4 fixed).',
+    );
+  });
+
+  it('says why the scans were not compared', () => {
+    assert.equal(
+      renderComparisonLine({
+        baseScan: 'b',
+        failOnNew: 'high',
+        notComparedReason: 'scan s ended with status error',
+      }),
+      'New critical/high: unknown against base scan `b`. Not compared: scan s ended with status error.',
     );
   });
 

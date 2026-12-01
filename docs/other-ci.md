@@ -139,7 +139,7 @@ pipeline {
       }
       post {
         always {
-          junit 'evidence/junit.xml'
+          junit testResults: 'evidence/junit.xml', allowEmptyResults: true
           archiveArtifacts artifacts: 'evidence/*', allowEmptyArchive: true
         }
       }
@@ -148,6 +148,6 @@ pipeline {
 }
 ```
 
-`junit 'evidence/junit.xml'` hands the report to the JUnit plugin, which shows the gate and each blocking CVE as a test result of the build, with the scan's link. A stage that stopped before the gate, such as on a failed download, has no report. Add `allowEmptyResults: true` so the plugin doesn't report that a second time.
+`junit` hands the report to the JUnit plugin, which shows the gate and each blocking CVE as a test result of the build, with the scan's link. A stage that stopped before the gate, such as on a failed download, has no report. `allowEmptyResults: true` keeps the plugin from reporting that a second time.
 
 Single quotes around the `sh` script keep Groovy from interpolating the key into the script, so the shell reads it from the environment. On an `aarch64` runner, set `ANALYZER_TARGET` to `aarch64-unknown-linux-gnu`. For an object by its UUID, pass `--object <uuid>` instead of `--object-key`. For the build's VEX, add `--vex <file>` to `scan new`.

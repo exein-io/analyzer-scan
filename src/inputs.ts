@@ -153,9 +153,10 @@ const UPLOAD_INPUTS = [
 /** Reads an action input, as `core.getInput` does. */
 export type GetInput = (name: string, options?: { required?: boolean }) => string;
 
-/** `find-timeout`: a duration, or `0`, which looks once. In seconds. */
+/** `find-timeout`: a duration, or `0` (or `0s`, as the CLI takes it), which looks once. In seconds. */
 export function parseFindTimeout(value: string): number {
-  if (value.trim() === '0') {
+  const v = value.trim();
+  if (v && /^(?:0+h)?(?:0+m)?(?:0+s)?$|^0+$/.test(v)) {
     return 0;
   }
   try {
