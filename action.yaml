@@ -8,6 +8,9 @@ branding:
   icon: 'shield'
   color: 'blue'
 
+# CLI versions: label, commit, digest, fail-on fix-now (the default), fail-on-new with base-scan, junit,
+# and object-key without an upload (with find-timeout) need Analyzer CLI v1.2.0 or later, the default
+# cli-version. Each one's description says so. The other inputs work with CLI v1.0.0 and later.
 inputs:
   # Authentication
   api-key:
@@ -79,7 +82,7 @@ inputs:
     description: 'Gate: compare the scan with base-scan, and fail on a new CVE at this severity or above that is reachable or unresolved: critical, high, medium or low. Empty (the default) compares nothing. Needs base-scan, and CLI v1.2.0 or later. Sets new, fixed, remaining and new-blocking'
     required: false
   base-scan:
-    description: 'Gate: id of the scan to compare with, such as the scan of the last release of the same object. Needs fail-on-new'
+    description: 'Gate: id of the scan to compare with, such as the scan of the last release of the same object. Needs fail-on-new, and CLI v1.2.0 or later'
     required: false
   timeout:
     description: 'How long the step waits for the scan, counted from its start, such as 5h30m, 90m or 45s. Read by the gate, and by gate status, which waits 20m at most. gate false does not wait'

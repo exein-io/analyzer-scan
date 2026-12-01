@@ -616,7 +616,7 @@ The SBOM, VEX and report land in the working directory as `<scan-id>-sbom.json`,
 | `label` | no | — | Version label the scan records, such as `v1.2.0` or the branch. Passed to `analyzer scan new` only when set, and needs CLI v1.2.0 or later ([version support](#the-version-of-a-scan)). To [gate by object key](#gate-in-another-job-by-object-key), the label the scan must have. Not with `scan-id` |
 | `commit` | no | the pull request's head on a pull request event | Commit the scan records. See [the version of a scan](#the-version-of-a-scan). To [gate by object key](#gate-in-another-job-by-object-key), the commit whose scan to gate. Not with `scan-id` |
 | `digest` | no | — | Image digest the scan records, such as `sha256:…`. Passed to `analyzer scan new` only when set, and needs CLI v1.2.0 or later ([version support](#the-version-of-a-scan)). Not with `scan-id` |
-| `cli-version` | no | `v1.2.0` | [Analyzer CLI](https://github.com/exein-io/homebrew-tools) release to run. v3 of this action needs CLI v1. An older CLI than v1.2.0 refuses the inputs that need it |
+| `cli-version` | no | `v1.2.0` | [Analyzer CLI](https://github.com/exein-io/homebrew-tools) release to run. v3 of this action needs CLI v1. An older CLI than v1.2.0 refuses the inputs that need it: see [CLI versions](#cli-versions) |
 | `timeout` | no | `5h30m` | How long the step waits for the scan, counted from its start, such as `5h30m`, `90m` or `45s`. Read by the gate, and by `gate: status`, which waits 20m at most. `gate: false` doesn't wait. Keep it under the job's `timeout-minutes`, so the step can report the scan id |
 
 Release gate inputs:
@@ -629,11 +629,25 @@ Release gate inputs:
 | `junit` | no | — | Path to write a [JUnit XML report](#a-junit-report) of the decision to, for a test-reporter action. Written whether the gate passes, fails or gives no result. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
 | `find-timeout` | no | the CLI's, `2m` | [Gate by object key](#gate-in-another-job-by-object-key): how long the CLI looks again for the scan of the commit while it is not listed yet. `0` looks once. Needs CLI v1.2.0 or later |
 | `fail-on-new` | no | — | With `base-scan`, [fail on a new CVE](#fail-on-new-cves-against-a-base-scan) at this severity or above that is reachable or unresolved: `critical`, `high`, `medium` or `low`. Empty, the default, compares nothing. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
-| `base-scan` | with `fail-on-new` | — | Id of the scan to compare with, of the same object. Read only by `gate: 'true'` |
+| `base-scan` | with `fail-on-new` | — | Id of the scan to compare with, of the same object. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
 | `pr-comment` | no | `true` | On a `pull_request` event, [comment the gate's result](#pull-request-comment) on the pull request, one comment per object, updated on each run. `false` turns it off. Read only by `gate: 'true'` |
 | `github-token` | no | `${{ github.token }}` | Token for the pull request comment. It needs `pull-requests: write` |
 
 The gate always downloads the SBOM, VEX and report.
+
+### CLI versions
+
+The action runs the Analyzer CLI release of `cli-version`, `v1.2.0` by default. These inputs need that release or a later one. An older CLI refuses their flags, and the step fails with its error, as a gate with no result:
+
+| Input | CLI flag | Needs |
+|---|---|---|
+| `label`, `commit`, `digest` | `scan new --label`, `--commit`, `--digest` | CLI v1.2.0 |
+| `fail-on: fix-now`, the default since v3 | `scan gate --fail-on fix-now` | CLI v1.2.0, and a server that sends the fix-now count |
+| `fail-on-new` and `base-scan` | `scan gate --fail-on-new --base-scan` | CLI v1.2.0, and a server with the CVE comparison |
+| `junit` | `scan gate --junit` | CLI v1.2.0 |
+| `object-key` without `file-path` and `scan-type`, and `find-timeout` | `scan gate --object-key --find-timeout` | CLI v1.2.0 |
+
+Every other input works with CLI v1.0.0 and later. To pin an older CLI, set `fail-on` to a severity, such as `critical`, and leave the inputs above unset. The `commit` default on a pull request (the head commit as `GITHUB_SHA`) is the exception: an older CLI ignores it.
 
 ## Outputs
 
