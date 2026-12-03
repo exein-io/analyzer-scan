@@ -19,7 +19,7 @@ The action is a thin wrapper around the [Analyzer CLI](https://github.com/exein-
 
 v3 changes what the gate fails on by default (RFC D6, ADR D-083):
 
-- `fail-on` defaults to `fix-now` instead of `critical`. A gate without `fail-on` now fails on any [fix-now CVE](#gate-on-fix-now), reachable and in CISA KEV or above the EPSS threshold, whatever its severity, and no longer on a reachable or unresolved critical CVE that is not fix-now.
+- `fail-on` defaults to `fix-now` instead of `critical`, unless an [`exein-ci-config.toml`](#configure-with-exein-ci-configtoml) sets it. A gate without `fail-on` now fails on any [fix-now CVE](#gate-on-fix-now), reachable and in CISA KEV or above the EPSS threshold, whatever its severity, and no longer on a reachable or unresolved critical CVE that is not fix-now.
 - `cli-version` defaults to `v1.2.0`, the first CLI release with the fix-now gate.
 
 To keep the v2 behavior, set `fail-on: critical`. It works as before:
@@ -171,6 +171,55 @@ The job summary has a table per severity of all, reachable, unreachable and unre
 With the default `gate: false`, the action runs step 1 only, sets `scan-id`, `scan-url` and `object-id`, and succeeds without waiting. A later step gates the scan with `gate: 'true'` and `scan-id`.
 
 With `gate: status` and `scan-id`, the action [checks the scan](#check-a-scan) without waiting, so a later step gates it only once it has finished.
+
+### Configure with exein-ci-config.toml
+
+The gate's policy can live in the repository, in `exein-ci-config.toml` at its root. Analyzer CLI v1.2.0 or later reads it, so the same file sets the gate on GitHub, GitLab, Jenkins and a laptop. A minimal file:
+
+```toml
+version = 1
+
+[gate.cve]
+fail-on = "high"
+```
+
+With that file in the workspace, a gate step with no `fail-on` fails on high and critical CVEs that are reachable or unresolved. The full set of keys:
+
+```toml
+#:schema https://raw.githubusercontent.com/exein-io/analyzer-scan/v3/schema/exein-ci-config.v1.json
+version = 1
+
+[gate]
+timeout = "5h30m"        # input timeout
+find-timeout = "2m"      # input find-timeout
+
+[gate.cve]
+fail-on = "fix-now"      # input fail-on: fix-now, critical, high, medium, low or none. fix-now in a file
+fail-on-new = "high"     # input fail-on-new; needs base-scan, without one it is skipped with a warning
+new-against = "flag"     # only "flag" in v1: the base scan comes from base-scan
+
+[[gate.cve.ignore]]
+id = "CVE-2023-4911"     # required
+reason = "glibc tunables; no setuid binaries in the image. SEC-981"   # required
+expires = 2027-01-31     # required, a TOML date; after it the entry stops applying, with a warning
+components = ["glibc"]   # optional; the CVE clears only when every blocking component is listed
+
+[report]
+junit = "analyzer-evidence/junit.xml"   # input junit
+out-dir = "analyzer-evidence"           # where the SBOM, VEX and report go
+```
+
+How a value is chosen, for each one: **input > file > default**. Each input maps to the CLI flag of the same name, and the action passes it only when it is set, so an unset input leaves the value to the file. With neither an input nor a file, the action keeps its own defaults: `fail-on: fix-now` (the bare CLI's default is `critical`) and `timeout: 5h30m`. Without a `timeout` input, the file's timeout counts from the start of `analyzer scan gate`, and the step still stops an upload after 5h30m.
+
+The CLI finds `exein-ci-config.toml` in the workspace. To use another path, set the `config` input, which the action passes as `--config`; the step fails when that file does not exist. The CLI also reads the path in `ANALYZER_CI_CONFIG`. The file is strict: `version` is required, an unknown key, a missing `reason` or `expires`, or an API key or URL in the file stops the gate before the upload with no result, naming the file, line and column. `[gate.malware]`, `[gate.crypto]`, `[gate.hardening]`, `[gate.password-hash]`, `[gate.capabilities]`, `[gate.licenses]` and `[gate.secrets]` are reserved and refused by CLI 1.x. Credentials stay in `api-key` and the `ANALYZER_API_KEY` secret.
+
+An ignore entry is an accepted risk until a date, for the gate only: the CVE stays in the scan, the SBOM and the VEX, and the job summary, the pull request comment and the JSON report list it as ignored, with its reason and expiry. The `blocking` output counts after the ignore list, and the `ignored` output gives how many CVEs it cleared. The counts table stays raw. For a CVE that does not affect the image, send it as `not_affected` in the [build's VEX](#send-the-builds-vex) (`build-vex`) instead: that changes the scan, and so every gate and report of it.
+
+When your organisation sets a gate policy in Exein, it is the floor: this file can only make the gate stricter, never looser.
+
+The job summary says where `fail-on` came from: the input, the file, or the default.
+
+The JSON schema of the file is published at `schema/exein-ci-config.v1.json` in this repository by each CLI release, so editors that read the `#:schema` line complete and check the keys.
 
 ### Send the build's VEX
 
@@ -481,7 +530,7 @@ With `gate: status` and `scan-id`, the action runs `analyzer scan status` once. 
 
 ### Pull request comment
 
-When the gate runs on a `pull_request` event, it posts its result as a comment on the pull request: the decision, the reasons the gate failed, the table of counts from the job summary, the fix-now count when the server sends one, the [new CVEs against a base scan](#fail-on-new-cves-against-a-base-scan) when `fail-on-new` is set, and the link to the scan. Each run updates the same comment instead of adding one. A hidden marker with the object key (or the object id) finds it again, so a workflow that gates several objects keeps one comment per object.
+When the gate runs on a `pull_request` event, it posts its result as a comment on the pull request: the decision, the reasons the gate failed, the table of counts from the job summary, the fix-now count when the server sends one, the [new CVEs against a base scan](#fail-on-new-cves-against-a-base-scan) when `fail-on-new` is set, the CVEs the [config file](#configure-with-exein-ci-configtoml) ignored, and the link to the scan. Each run updates the same comment instead of adding one. A hidden marker with the object key (or the object id) finds it again, so a workflow that gates several objects keeps one comment per object.
 
 The comment uses the workflow's own token, so the job needs `pull-requests: write`:
 
@@ -599,7 +648,7 @@ A CVE analysis of a large image takes hours. A Home Assistant image took 3 to 5 
 | The gate failed: blocking CVEs, a scan that ended `error` or `canceled`, or a missing SBOM or VEX | fails with the reasons. The outputs are set, and the job summary has the counts |
 | No result: a refused API key, a refused upload, a scan that gets no CVE counts, `fail-on: fix-now` with a CLI or server that has no fix-now count, or the timeout | fails with the CLI's error. `scan-id` is set once the scan exists. After a timeout, the error says how to gate the scan later |
 
-The SBOM, VEX and report land in the working directory as `<scan-id>-sbom.json`, `<scan-id>-vex.json` and `<scan-id>-report.pdf`. The SBOM and VEX are the release's evidence, so the gate fails when either is missing. The PDF report can lag while it renders, or while the scan has no score yet, and the CLI waits for it until `timeout`. A missing PDF report only warns, since a scan that gets no score gets no report. The summary says which file is missing and why.
+The SBOM, VEX and report land in the working directory, or the config file's `out-dir`, as `<scan-id>-sbom.json`, `<scan-id>-vex.json` and `<scan-id>-report.pdf`. The SBOM and VEX are the release's evidence, so the gate fails when either is missing. The PDF report can lag while it renders, or while the scan has no score yet, and the CLI waits for it until `timeout`. A missing PDF report only warns, since a scan that gets no score gets no report. The summary says which file is missing and why.
 
 ## Inputs
 
@@ -617,7 +666,7 @@ The SBOM, VEX and report land in the working directory as `<scan-id>-sbom.json`,
 | `commit` | no | the pull request's head on a pull request event | Commit the scan records. See [the version of a scan](#the-version-of-a-scan). To [gate by object key](#gate-in-another-job-by-object-key), the commit whose scan to gate. Not with `scan-id` |
 | `digest` | no | — | Image digest the scan records, such as `sha256:…`. Passed to `analyzer scan new` only when set, and needs CLI v1.2.0 or later ([version support](#the-version-of-a-scan)). Not with `scan-id` |
 | `cli-version` | no | `v1.2.0` | [Analyzer CLI](https://github.com/exein-io/homebrew-tools) release to run. v3 of this action needs CLI v1. An older CLI than v1.2.0 refuses the inputs that need it: see [CLI versions](#cli-versions) |
-| `timeout` | no | `5h30m` | How long the step waits for the scan, counted from its start, such as `5h30m`, `90m` or `45s`. Read by the gate, and by `gate: status`, which waits 20m at most. `gate: false` doesn't wait. Keep it under the job's `timeout-minutes`, so the step can report the scan id |
+| `timeout` | no | unset: the [config file's](#configure-with-exein-ci-configtoml), else `5h30m` | How long the step waits for the scan, counted from its start, such as `5h30m`, `90m` or `45s`. Passed to the gate only when set, and then it wins over the config file. Read by the gate, and by `gate: status`, which waits 20m at most. `gate: false` doesn't wait. Keep it under the job's `timeout-minutes`, so the step can report the scan id |
 
 Release gate inputs:
 
@@ -625,7 +674,8 @@ Release gate inputs:
 |---|---|---|---|
 | `gate` | no | `false` | `false` only uploads the image, for a later gate with `scan-id`. `true` runs the [release gate](#release-gate). `status` [checks the scan](#check-a-scan) of `scan-id`, and fails only when it can't read it |
 | `scan-id` | with `gate: status` | — | Gate this scan made earlier instead of uploading an image, with `gate: 'true'`. The scan to check, with `gate: status` |
-| `fail-on` | no | `fix-now` | What blocks. [`fix-now`](#gate-on-fix-now), the default since v3, blocks on any fix-now CVE, whatever its severity, and needs CLI v1.2.0 or later and a server that sends the fix-now count: an older one gives no result. `critical` (the default of v2), `high`, `medium` or `low`: the lowest severity that blocks. `none` reports only, for pipelines that gate on something else: no CVE fails the step, and `blocking` is `0`. Read only by `gate: 'true'` |
+| `fail-on` | no | unset: the [config file's](#configure-with-exein-ci-configtoml), else `fix-now` | What blocks. Passed to the gate only when set, and then it wins over the config file. [`fix-now`](#gate-on-fix-now), the default since v3, blocks on any fix-now CVE, whatever its severity, and needs CLI v1.2.0 or later and a server that sends the fix-now count: an older one gives no result. `critical` (the default of v2), `high`, `medium` or `low`: the lowest severity that blocks. `none` reports only, for pipelines that gate on something else: no CVE fails the step, and `blocking` is `0`. Read only by `gate: 'true'` |
+| `config` | no | `exein-ci-config.toml` in the workspace, when there is one | Path to the [config file](#configure-with-exein-ci-configtoml), passed as `--config`. The step fails when it does not exist. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
 | `junit` | no | — | Path to write a [JUnit XML report](#a-junit-report) of the decision to, for a test-reporter action. Written whether the gate passes, fails or gives no result. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
 | `find-timeout` | no | the CLI's, `2m` | [Gate by object key](#gate-in-another-job-by-object-key): how long the CLI looks again for the scan of the commit while it is not listed yet. `0` looks once. Needs CLI v1.2.0 or later |
 | `fail-on-new` | no | — | With `base-scan`, [fail on a new CVE](#fail-on-new-cves-against-a-base-scan) at this severity or above that is reachable or unresolved: `critical`, `high`, `medium` or `low`. Empty, the default, compares nothing. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
@@ -644,6 +694,7 @@ The action runs the Analyzer CLI release of `cli-version`, `v1.2.0` by default. 
 | `label`, `commit`, `digest` | `scan new --label`, `--commit`, `--digest` | CLI v1.2.0 |
 | `fail-on: fix-now`, the default since v3 | `scan gate --fail-on fix-now` | CLI v1.2.0, and a server that sends the fix-now count |
 | `fail-on-new` and `base-scan` | `scan gate --fail-on-new --base-scan` | CLI v1.2.0, and a server with the CVE comparison |
+| `config`, or an `exein-ci-config.toml` in the workspace | `scan gate --config` | CLI v1.2.0 |
 | `junit` | `scan gate --junit` | CLI v1.2.0 |
 | `object-key` without `file-path` and `scan-type`, and `find-timeout` | `scan gate --object-key --find-timeout` | CLI v1.2.0 |
 
@@ -662,6 +713,7 @@ Every other input works with CLI v1.0.0 and later. To pin an older CLI, set `fai
 | `cve-counts` | Gate: the CVE counts, as JSON: `all`, `reachable`, `unreachable` and `unresolved` per severity, with `classification` and `settled` |
 | `blocking` | Gate: number of blocking CVEs (with `fail-on: fix-now`, the fix-now CVEs), empty when the scan has no counts, or with `fail-on: fix-now` when the server sends no fix-now count. The step's outcome is the decision: a failed scan or a missing SBOM or VEX fails the gate with `blocking` at `0` |
 | `fix-now` | Gate: number of [fix-now CVEs](#gate-on-fix-now), reachable and dangerous, whatever `fail-on` is. Empty when the server sends no fix-now count |
+| `ignored` | Gate: number of CVEs the [ignore list](#configure-with-exein-ci-configtoml) of the config file cleared, which would have blocked otherwise. `blocking` counts after it. Empty from a CLI that sends no ignore list |
 | `new` | Gate with [`fail-on-new`](#fail-on-new-cves-against-a-base-scan): number of CVEs in the scan and not in `base-scan`, at any severity. Empty when no comparison ran |
 | `fixed` | Gate with `fail-on-new`: number of CVEs in `base-scan` and no longer in the scan. Empty when no comparison ran |
 | `remaining` | Gate with `fail-on-new`: number of CVEs in both scans. Empty when no comparison ran |
