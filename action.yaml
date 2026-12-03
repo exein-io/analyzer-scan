@@ -9,8 +9,9 @@ branding:
   color: 'blue'
 
 # CLI versions: label, commit, digest, fail-on fix-now (the default), fail-on-new with base-scan, junit,
-# and object-key without an upload (with find-timeout) need Analyzer CLI v1.2.0 or later, the default
-# cli-version. Each one's description says so. The other inputs work with CLI v1.0.0 and later.
+# object-key without an upload (with find-timeout), and config need Analyzer CLI v1.2.0 or later, the
+# default cli-version. Each one's description says so. The other inputs work with CLI v1.0.0 and later.
+# fail-on and timeout have no default here: unset, exein-ci-config.toml sets them, else the action's own.
 inputs:
   # Authentication
   api-key:
@@ -69,9 +70,8 @@ inputs:
     description: 'Gate: gate this scan made earlier instead of uploading an image. gate status needs it, as the scan to check'
     required: false
   fail-on:
-    description: 'Gate: what blocks. fix-now, the default since v3, blocks on any fix-now CVE (reachable and dangerous), whatever its severity; it needs CLI v1.2.0 or later and a server that sends the fix-now count, and an older one exits 2, no decision, which fails the step. critical (the default of v2), high, medium or low: the lowest severity that blocks when reachable or unresolved. none reports only, for pipelines that gate on something else: no CVE fails the step, and blocking is 0'
+    description: 'Gate: what blocks. Unset, the default: from exein-ci-config.toml when there is one, else fix-now. An input wins over the file. fix-now, the default since v3, blocks on any fix-now CVE (reachable and dangerous), whatever its severity; it needs CLI v1.2.0 or later and a server that sends the fix-now count, and an older one exits 2, no decision, which fails the step. critical (the default of v2), high, medium or low: the lowest severity that blocks when reachable or unresolved. none reports only, for pipelines that gate on something else: no CVE fails the step, and blocking is 0'
     required: false
-    default: 'fix-now'
   find-timeout:
     description: 'Gate by object-key without an upload: how long the CLI looks again for the scan of the commit while it is not listed yet, such as 2m, or 0 to look once. Defaults to the CLI default, 2m. Needs CLI v1.2.0 or later'
     required: false
@@ -85,9 +85,11 @@ inputs:
     description: 'Gate: id of the scan to compare with, such as the scan of the last release of the same object. Needs fail-on-new, and CLI v1.2.0 or later'
     required: false
   timeout:
-    description: 'How long the step waits for the scan, counted from its start, such as 5h30m, 90m or 45s. Read by the gate, and by gate status, which waits 20m at most. gate false does not wait'
+    description: 'How long the step waits for the scan, counted from its start, such as 5h30m, 90m or 45s. Unset, the default: 5h30m, or the timeout of exein-ci-config.toml for the gate, counted from the start of analyzer scan gate. An input wins over the file. Read by the gate, and by gate status, which waits 20m at most. gate false does not wait'
     required: false
-    default: '5h30m'
+  config:
+    description: 'Gate: path to the config file, passed as --config to analyzer scan gate; the step fails when it does not exist. Unset, the default: the CLI reads exein-ci-config.toml in the workspace when there is one. Needs CLI v1.2.0 or later'
+    required: false
 
   # Pull request comment
   pr-comment:

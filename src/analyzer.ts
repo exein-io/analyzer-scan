@@ -238,13 +238,15 @@ function withoutInputs(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /**
- * Runs the CLI at `analyzerPath`. Its stderr is its progress, passed to `log` line by line as it comes, so
- * a wait of hours shows in the job log. Its stdout is kept for the JSON document it ends with.
+ * Runs the CLI at `analyzerPath`, in `cwd` (the action's own by default). Its stderr is its progress, passed to
+ * `log` line by line as it comes, so a wait of hours shows in the job log. Its stdout is kept for the JSON
+ * document it ends with.
  */
-export function spawnCli(analyzerPath: string, log: (line: string) => void): CliRunner {
+export function spawnCli(analyzerPath: string, log: (line: string) => void, cwd?: string): CliRunner {
   return ({ args, env, timeoutSeconds }) =>
     new Promise((resolve, reject) => {
       const child = spawn(analyzerPath, args, {
+        ...(cwd ? { cwd } : {}),
         // Without the step's inputs (`INPUT_*`), so the CLI never sees the github-token.
         env: { ...withoutInputs(process.env), ...env },
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -379,12 +381,20 @@ export async function scanStatus(
 export interface GateArgs {
   /** The scan by its id, or the latest scan of an object's commit (`--object-key`, CLI v1.2.0). */
   target: { scanId: string } | LatestOfObject;
-  failOn: FailOn;
+  /** Passed as `--fail-on` when set; unset, the config file or the CLI's default decides. */
+  failOn?: FailOn;
+  /** The config file, passed as `--config` when set; unset, the CLI finds `exein-ci-config.toml` itself. */
+  config?: string;
   comparison?: Comparison;
   /** The JUnit report's path. */
   junit?: string;
-  timeoutSeconds: number;
-  outDir: string;
+  /** Passed as `--timeout` when set; unset, the config file or the CLI's default decides. */
+  timeoutSeconds?: number;
+  /**
+   * Passed as `--out-dir` when set. The action leaves it unset, so the config file's `[report] out-dir` applies;
+   * the CLI's default is its working directory, the workspace.
+   */
+  outDir?: string;
 }
 
 function targetArgs(target: GateArgs['target']): string[] {
@@ -400,18 +410,24 @@ function targetArgs(target: GateArgs['target']): string[] {
   ];
 }
 
-function scanGateArgs({ target, failOn, comparison, junit, timeoutSeconds, outDir }: GateArgs): string[] {
-  // Whole seconds, so the CLI reads the duration exactly as the action did.
+export function scanGateArgs({
+  target,
+  failOn,
+  config,
+  comparison,
+  junit,
+  timeoutSeconds,
+  outDir,
+}: GateArgs): string[] {
   return [
     'scan',
     'gate',
     ...targetArgs(target),
-    '--fail-on',
-    failOn,
-    '--timeout',
-    `${timeoutSeconds}s`,
-    '--out-dir',
-    outDir,
+    ...(config ? ['--config', config] : []),
+    ...(failOn ? ['--fail-on', failOn] : []),
+    // Whole seconds, so the CLI reads the duration exactly as the action did.
+    ...(timeoutSeconds !== undefined ? ['--timeout', `${timeoutSeconds}s`] : []),
+    ...(outDir ? ['--out-dir', outDir] : []),
     ...(comparison ? ['--fail-on-new', comparison.failOnNew, '--base-scan', comparison.baseScan] : []),
     ...(junit ? ['--junit', path.resolve(junit)] : []),
   ];

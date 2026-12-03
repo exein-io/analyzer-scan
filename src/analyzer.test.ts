@@ -29,7 +29,7 @@ function gate() {
   const failOn = opt('--fail-on');
   const passed = failOn !== 'high';
   const file = (name, body) => {
-    const p = path.join(opt('--out-dir'), opt('--scan') + '-' + name);
+    const p = path.join(args.includes('--out-dir') ? opt('--out-dir') : process.cwd(), opt('--scan') + '-' + name);
     fs.writeFileSync(p, body);
     return p;
   };
@@ -208,11 +208,12 @@ describe('the gate, through a real process', () => {
       }
     };
     const deps: Deps = {
-      cli: spawnCli(analyzer, log),
+      cli: spawnCli(analyzer, log, outDir),
       log: { info: () => {}, warning: () => {} },
       setOutput: (name, value) => r.outputs.set(name, value),
       writeSummary: async () => {},
-      outDir,
+      workdir: outDir,
+      fileExists: fs.existsSync,
       now: Date.now,
       setFailed: () => {},
     };

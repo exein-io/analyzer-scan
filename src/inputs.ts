@@ -17,10 +17,17 @@ export const FAIL_ON_VALUES = [...FAIL_ON_SEVERITIES, 'fix-now', 'none'] as cons
 export type FailOn = (typeof FAIL_ON_VALUES)[number];
 
 /**
- * What `fail-on` gates on when unset: the fix-now CVEs (RFC D6, ADR D-083). v2 gated on `critical`, which still works
- * when set.
+ * What `fail-on` gates on when neither the input nor a config file sets it: the fix-now CVEs (RFC D6, ADR D-083).
+ * The action passes it to the CLI itself, since the bare CLI defaults to `critical`. v2 gated on `critical`, which
+ * still works when set.
  */
 export const DEFAULT_FAIL_ON: FailOn = 'fix-now';
+
+/** The file the CLI finds in its working directory, the repository's gate policy (CLI v1.2.0). */
+export const CI_CONFIG_FILE = 'exein-ci-config.toml';
+
+/** How long the step waits when `timeout` is unset: 5h30m, the CLI's default too. */
+export const DEFAULT_TIMEOUT_SECONDS = 19_800;
 
 /** The Analyzer CLI release this major of the action is built for. */
 export const DEFAULT_CLI_VERSION = 'v1.2.0';
@@ -117,14 +124,23 @@ export interface Comparison {
 /** `gate: true`: upload an image, or take a scan made earlier, and gate it. */
 export interface GateInputs extends Common {
   mode: 'gate';
-  failOn: FailOn;
+  /**
+   * The `fail-on` input; unset when the input is, so a config file can set it. With neither, the action passes
+   * `DEFAULT_FAIL_ON`.
+   */
+  failOn?: FailOn;
+  /** The `config` input: the path of the config file, passed as `--config`. Unset: the CLI finds the file itself. */
+  config?: string;
   /** Unset when `fail-on-new` and `base-scan` are, which is the default: no comparison. */
   comparison?: Comparison;
   /** Where `scan gate --junit` writes its JUnit XML report (CLI v1.2.0). Unset: no report. */
   junit?: string;
   target: GateTarget;
-  /** How long the step waits for the scan, counted from its start. */
-  timeoutSeconds: number;
+  /**
+   * The `timeout` input: how long the step waits for the scan, counted from its start. Unset when the input is,
+   * so a config file can set it; the action then stops an upload after `DEFAULT_TIMEOUT_SECONDS`.
+   */
+  timeoutSeconds?: number;
 }
 
 /** `gate: status`: read the status of a scan made earlier. */
@@ -263,8 +279,11 @@ function parseUpload(getInput: GetInput, mode: Mode, defaults: EventDefaults): U
   };
 }
 
-function parseFailOn(value: string): FailOn {
-  const failOn = (value.trim() || DEFAULT_FAIL_ON).toLowerCase();
+function parseFailOn(value: string): FailOn | undefined {
+  const failOn = value.trim().toLowerCase();
+  if (!failOn) {
+    return undefined;
+  }
   if (!FAIL_ON_VALUES.includes(failOn as FailOn)) {
     throw new Error(`Invalid fail-on "${failOn}". Must be one of: ${FAIL_ON_VALUES.join(', ')}`);
   }
@@ -302,7 +321,8 @@ export function parseInputs(getInput: GetInput, defaults: EventDefaults = {}): I
   };
   const scanId = getInput('scan-id');
   // gate: false does not wait, so it does not read the timeout.
-  const timeoutSeconds = () => parseDuration(getInput('timeout') || '5h30m');
+  const timeoutSeconds = () =>
+    getInput('timeout').trim() ? parseDuration(getInput('timeout')) : DEFAULT_TIMEOUT_SECONDS;
 
   if (mode === 'status') {
     if (!scanId) {
@@ -316,12 +336,19 @@ export function parseInputs(getInput: GetInput, defaults: EventDefaults = {}): I
   }
 
   if (mode === 'gate') {
-    const gate: Omit<GateInputs, 'target'> = {
-      ...common,
-      mode,
-      failOn: parseFailOn(getInput('fail-on')),
-      timeoutSeconds: timeoutSeconds(),
-    };
+    const gate: Omit<GateInputs, 'target'> = { ...common, mode };
+    // fail-on and timeout only when set, so the config file can set them: a flag wins over the file.
+    const failOn = parseFailOn(getInput('fail-on'));
+    if (failOn) {
+      gate.failOn = failOn;
+    }
+    if (getInput('timeout').trim()) {
+      gate.timeoutSeconds = parseDuration(getInput('timeout'));
+    }
+    const config = getInput('config').trim();
+    if (config) {
+      gate.config = config;
+    }
     const comparison = parseComparison(getInput);
     if (comparison) {
       gate.comparison = comparison;

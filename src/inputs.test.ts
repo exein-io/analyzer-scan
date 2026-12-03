@@ -103,9 +103,14 @@ describe('parseInputs', () => {
       assert.equal(parseInputs(inputs({ ...SCAN, 'cli-version': 'v1.2.0' })).cliVersion, 'v1.2.0');
     });
 
-    it('defaults the timeout of the gate to 5h30m', () => {
+    it('leaves the timeout of the gate unset, for the config file', () => {
       const parsed = parseInputs(inputs(GATE));
-      assert.equal(parsed.mode === 'gate' && parsed.timeoutSeconds, 19_800);
+      assert.equal(parsed.mode === 'gate' && parsed.timeoutSeconds, undefined);
+    });
+
+    it('defaults the timeout of gate status to 5h30m', () => {
+      const parsed = parseInputs(inputs({ ...CONNECTION, gate: 'status', 'scan-id': 's' }));
+      assert.equal(parsed.mode === 'status' && parsed.timeoutSeconds, 19_800);
     });
 
     it('needs the API key', () => {
@@ -212,9 +217,7 @@ describe('parseInputs', () => {
         apiKey: 'k',
         apiUrl: 'https://analyzer.example.com/api',
         cliVersion: 'v1.2.0',
-        timeoutSeconds: 19_800,
         mode: 'gate',
-        failOn: 'fix-now',
         target: { object: { key: 'gateway' }, scanType: 'linux', filePath: 'image.tar' },
       });
     });
@@ -231,9 +234,14 @@ describe('parseInputs', () => {
       assert.equal(parsed.mode === 'gate' && parsed.timeoutSeconds, 5_400);
     });
 
-    it('gates on fix-now by default', () => {
+    it('leaves fail-on unset, for the config file or the default of the gate', () => {
       const parsed = parseInputs(inputs(GATE));
-      assert.equal(parsed.mode === 'gate' && parsed.failOn, 'fix-now');
+      assert.equal(parsed.mode === 'gate' && parsed.failOn, undefined);
+    });
+
+    it('reads the config file input', () => {
+      const parsed = parseInputs(inputs({ ...GATE, config: ' ci/exein-ci-config.toml ' }));
+      assert.equal(parsed.mode === 'gate' && parsed.config, 'ci/exein-ci-config.toml');
     });
 
     it('keeps fail-on critical, the default of v2, when it is set', () => {

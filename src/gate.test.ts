@@ -158,6 +158,7 @@ interface Run {
 async function run(
   inputs: Inputs,
   replies: { new?: Reply; gate?: Reply; status?: Reply } = {},
+  workspace: { files?: string[]; configEnv?: string } = {},
 ): Promise<Run> {
   let clock = 0;
   const r: Run = {
@@ -191,7 +192,9 @@ async function run(
       r.summaries.push(md);
       r.writes.push('summary');
     },
-    outDir: OUT_DIR,
+    workdir: OUT_DIR,
+    fileExists: (file) => (workspace.files ?? []).includes(file),
+    ...(workspace.configEnv ? { configEnv: workspace.configEnv } : {}),
     now: () => clock,
     setFailed: (message) => r.failed.push(message),
     prComment: async (key, body) => {
@@ -266,7 +269,7 @@ describe('gate: true', () => {
     });
 
     it('gates the scan at fail-on, in whole seconds, into the working directory', () => {
-      assert.deepEqual(r.calls[1].args, [...GATE_ARGS, '--out-dir', OUT_DIR, '--format', 'json']);
+      assert.deepEqual(r.calls[1].args, [...GATE_ARGS, '--format', 'json']);
     });
 
     it('passes the same environment to the gate', () => {
@@ -1435,5 +1438,72 @@ describe('renderComparisonLine', () => {
 
   it('says blocking, and unknown, when the CLI sent no fail-on-new or blocking-new', () => {
     assert.equal(renderComparisonLine({ baseScan: 'b' }), 'New blocking: unknown against base scan `b`.');
+  });
+});
+
+describe('the config file', () => {
+  const CONFIG = path.join(OUT_DIR, 'exein-ci-config.toml');
+  const UNSET = gate({ failOn: undefined, timeoutSeconds: undefined });
+  const gateArgs = (r: Run) => r.calls[1].args;
+
+  describe('neither a fail-on input nor a config file', () => {
+    let r: Run;
+    before(async () => {
+      r = await run(UNSET);
+    });
+
+    it('passes fail-on fix-now, the default of the action', () => {
+      assert.deepEqual(gateArgs(r), [
+        'scan',
+        'gate',
+        '--scan',
+        SCAN_ID,
+        '--fail-on',
+        'fix-now',
+        '--format',
+        'json',
+      ]);
+    });
+  });
+
+  it('passes the fail-on and timeout inputs over a config file', async () => {
+    const r = await run(gate({ failOn: 'high', timeoutSeconds: 600 }), {}, { files: [CONFIG] });
+    const args = gateArgs(r);
+    assert.equal(args[args.indexOf('--fail-on') + 1], 'high');
+    assert.equal(args[args.indexOf('--timeout') + 1], '600s');
+    assert.ok(!args.includes('--config'));
+  });
+
+  it('leaves fail-on and timeout to exein-ci-config.toml in the workspace, which the CLI finds', async () => {
+    const r = await run(UNSET, {}, { files: [CONFIG] });
+    assert.deepEqual(gateArgs(r), ['scan', 'gate', '--scan', SCAN_ID, '--format', 'json']);
+  });
+
+  it('leaves fail-on to the file of ANALYZER_CI_CONFIG', async () => {
+    const r = await run(UNSET, {}, { configEnv: 'ci/gate.toml' });
+    assert.ok(!gateArgs(r).includes('--fail-on'));
+  });
+
+  it('passes the config input as --config, resolved against the workspace, and no fail-on', async () => {
+    const file = path.join(OUT_DIR, 'ci', 'gate.toml');
+    const r = await run(gate({ failOn: undefined, config: 'ci/gate.toml' }), {}, { files: [file] });
+    const args = gateArgs(r);
+    assert.equal(args[args.indexOf('--config') + 1], file);
+    assert.ok(!args.includes('--fail-on'));
+  });
+
+  describe('a config input that names no file', () => {
+    let r: Run;
+    before(async () => {
+      r = await run(gate({ config: 'ci/missing.toml' }));
+    });
+
+    it('fails before the upload', () => {
+      assert.match(
+        r.error?.message ?? '',
+        /^config: ci\/missing.toml does not exist \(looked for \/work\/ci\/missing.toml\)$/,
+      );
+      assert.equal(r.calls.length, 0);
+    });
   });
 });

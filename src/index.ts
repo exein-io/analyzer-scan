@@ -48,7 +48,10 @@ async function main() {
           await core.summary.addRaw(markdown).write();
         }
       },
-      outDir: process.cwd(),
+      // The CLI runs here too, so it finds exein-ci-config.toml where the action looks for it.
+      workdir: process.cwd(),
+      fileExists: fs.existsSync,
+      ...(process.env.ANALYZER_CI_CONFIG ? { configEnv: process.env.ANALYZER_CI_CONFIG } : {}),
       now: Date.now,
       setFailed: core.setFailed,
       ...(prComment ? { prComment } : {}),

@@ -15,6 +15,9 @@ import {
   type ScanStatus,
 } from './analyzer.js';
 import {
+  CI_CONFIG_FILE,
+  DEFAULT_FAIL_ON,
+  DEFAULT_TIMEOUT_SECONDS,
   FAIL_ON_SEVERITIES,
   formatSeconds,
   type FailOn,
@@ -36,8 +39,15 @@ export interface Deps {
   log: Logger;
   setOutput(name: string, value: string): void;
   writeSummary(markdown: string): Promise<void>;
-  /** Where the SBOM, VEX and report land. */
-  outDir: string;
+  /**
+   * The CLI's working directory, the workspace: where it finds `exein-ci-config.toml`, and writes the SBOM, VEX
+   * and report unless the config file names another `out-dir`.
+   */
+  workdir: string;
+  /** Whether a file exists, as `fs.existsSync`. */
+  fileExists(file: string): boolean;
+  /** `ANALYZER_CI_CONFIG` of the step's environment: the config file the CLI reads when no `--config` is given. */
+  configEnv?: string;
   /** Milliseconds, as `Date.now`. */
   now(): number;
   /** Fails the step, as `core.setFailed`. */
@@ -126,25 +136,69 @@ export async function runMode(inputs: Inputs, deps: Deps): Promise<NewScan | Gat
   }
 }
 
+/** What the gate passes the CLI of the config file and `fail-on`. */
+export interface GateConfig {
+  /** `--config`: the `config` input, resolved against the workspace. */
+  config?: string;
+  /** `--fail-on`: the input, or `DEFAULT_FAIL_ON` when neither the input nor a config file sets it. */
+  failOn?: FailOn;
+}
+
+/**
+ * The config file and `fail-on` of the gate. A `config` input that names no file throws. With no `fail-on` input
+ * and no config file (the input, `ANALYZER_CI_CONFIG`, or `exein-ci-config.toml` in the workspace), the action
+ * passes `fail-on fix-now` itself, its default since v3, over the bare CLI's `critical`. Otherwise it leaves
+ * `fail-on` unset, so the CLI reads it from the file, or the input wins over the file.
+ */
+export function resolveGateConfig(
+  inputs: Pick<GateInputs, 'config' | 'failOn'>,
+  deps: Pick<Deps, 'workdir' | 'fileExists' | 'configEnv'>,
+): GateConfig {
+  const resolved: GateConfig = {};
+  if (inputs.config) {
+    const file = path.resolve(deps.workdir, inputs.config);
+    if (!deps.fileExists(file)) {
+      throw new Error(`config: ${inputs.config} does not exist (looked for ${file})`);
+    }
+    resolved.config = file;
+  }
+  const hasFile =
+    resolved.config !== undefined ||
+    !!deps.configEnv ||
+    deps.fileExists(path.join(deps.workdir, CI_CONFIG_FILE));
+  if (inputs.failOn) {
+    resolved.failOn = inputs.failOn;
+  } else if (!hasFile) {
+    resolved.failOn = DEFAULT_FAIL_ON;
+  }
+  return resolved;
+}
+
 /**
  * `gate: true`: uploads the image (or takes a scan made earlier, or the latest scan of an object key's commit),
  * then runs `analyzer scan gate`, which waits until the scan finishes and its CVE classification settles,
  * downloads the SBOM, VEX and report, and decides.
  */
 export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateReport> {
-  const deadline = new Deadline(deps, inputs.timeoutSeconds);
+  const waitSeconds = inputs.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
+  const deadline = new Deadline(deps, waitSeconds);
   const env = cliEnv(inputs.apiKey, inputs.apiUrl);
   const { target } = inputs;
   // The comment's key: the object as the inputs name it. With scan-id, the object of the scan, once known.
   let key = 'scanId' in target ? undefined : 'objectKey' in target ? target.objectKey : objectName(target);
   let link: string | undefined;
   try {
+    // Before the upload, so a config input that names no file costs nothing.
+    const gateConfig = resolveGateConfig(inputs, deps);
     let gateTarget: GateArgs['target'];
-    let timeoutSeconds: number;
+    // Passed as --timeout only with the timeout input, so the config file can set it. Without it, the step still
+    // stops an upload after the default, and the CLI's own timeout counts from the gate's start.
+    const timeLeft = (left: number) => (inputs.timeoutSeconds !== undefined ? left : undefined);
+    let timeoutSeconds: number | undefined;
     if ('scanId' in target) {
       gateTarget = target;
       deps.setOutput('scan-id', target.scanId);
-      timeoutSeconds = deadline.secondsLeft(target.scanId);
+      timeoutSeconds = timeLeft(deadline.secondsLeft(target.scanId));
     } else if ('objectKey' in target) {
       // The CLI finds the scan, and its report names it. Nothing ran before, so the whole timeout is left.
       gateTarget = target;
@@ -156,19 +210,18 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
       );
     } else {
       // The timeout counts the upload, so the runner stops an upload that stalls.
-      const made = await scanNew(deps.cli, env, target, inputs.timeoutSeconds);
+      const made = await scanNew(deps.cli, env, target, waitSeconds);
       announce(made, deps);
       gateTarget = { scanId: made.id };
       link = made.url;
-      timeoutSeconds = deadline.secondsLeft(made.id);
+      timeoutSeconds = timeLeft(deadline.secondsLeft(made.id));
     }
     const report = await scanGate(deps.cli, env, {
       target: gateTarget,
-      failOn: inputs.failOn,
+      ...gateConfig,
       ...(inputs.comparison ? { comparison: inputs.comparison } : {}),
       ...(inputs.junit ? { junit: inputs.junit } : {}),
-      timeoutSeconds,
-      outDir: deps.outDir,
+      ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
     });
     deps.setOutput('scan-id', report['scan-id']);
     deps.setOutput('object-id', report['object-id']);
