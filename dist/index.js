@@ -31792,10 +31792,15 @@ const FAIL_ON_SEVERITIES = ['critical', 'high', 'medium', 'low'];
  */
 const FAIL_ON_VALUES = [...FAIL_ON_SEVERITIES, 'fix-now', 'none'];
 /**
- * What `fail-on` gates on when unset: the fix-now CVEs (RFC D6, ADR D-083). v2 gated on `critical`, which still works
- * when set.
+ * What `fail-on` gates on when neither the input nor a config file sets it: the fix-now CVEs (RFC D6, ADR D-083).
+ * The action passes it to the CLI itself, since the bare CLI defaults to `critical`. v2 gated on `critical`, which
+ * still works when set.
  */
 const DEFAULT_FAIL_ON = 'fix-now';
+/** The file the CLI finds in its working directory, the repository's gate policy (CLI v1.2.0). */
+const CI_CONFIG_FILE = 'exein-ci-config.toml';
+/** How long the step waits when `timeout` is unset: 5h30m, the CLI's default too. */
+const DEFAULT_TIMEOUT_SECONDS = 19_800;
 /** The Analyzer CLI release this major of the action is built for. */
 const DEFAULT_CLI_VERSION = 'v1.2.0';
 function parseMode(value) {
@@ -31923,7 +31928,10 @@ function parseUpload(getInput, mode, defaults) {
     };
 }
 function parseFailOn(value) {
-    const failOn = (value.trim() || DEFAULT_FAIL_ON).toLowerCase();
+    const failOn = value.trim().toLowerCase();
+    if (!failOn) {
+        return undefined;
+    }
     if (!FAIL_ON_VALUES.includes(failOn)) {
         throw new Error(`Invalid fail-on "${failOn}". Must be one of: ${FAIL_ON_VALUES.join(', ')}`);
     }
@@ -31959,7 +31967,7 @@ function parseInputs(getInput, defaults = {}) {
     };
     const scanId = getInput('scan-id');
     // gate: false does not wait, so it does not read the timeout.
-    const timeoutSeconds = () => parseDuration(getInput('timeout') || '5h30m');
+    const timeoutSeconds = () => getInput('timeout').trim() ? parseDuration(getInput('timeout')) : DEFAULT_TIMEOUT_SECONDS;
     if (mode === 'status') {
         if (!scanId) {
             throw new Error('gate: status needs scan-id, the scan to check');
@@ -31971,12 +31979,19 @@ function parseInputs(getInput, defaults = {}) {
         return { ...common, mode, scanId, timeoutSeconds: timeoutSeconds() };
     }
     if (mode === 'gate') {
-        const gate = {
-            ...common,
-            mode,
-            failOn: parseFailOn(getInput('fail-on')),
-            timeoutSeconds: timeoutSeconds(),
-        };
+        const gate = { ...common, mode };
+        // fail-on and timeout only when set, so the config file can set them: a flag wins over the file.
+        const failOn = parseFailOn(getInput('fail-on'));
+        if (failOn) {
+            gate.failOn = failOn;
+        }
+        if (getInput('timeout').trim()) {
+            gate.timeoutSeconds = parseDuration(getInput('timeout'));
+        }
+        const config = getInput('config').trim();
+        if (config) {
+            gate.config = config;
+        }
         const comparison = parseComparison(getInput);
         if (comparison) {
             gate.comparison = comparison;
@@ -32081,6 +32096,9 @@ function readComparison(body) {
     if (typeof c['blocking-new'] === 'number') {
         counts.blockingNew = c['blocking-new'];
     }
+    if (typeof c['blocking-new-before-ignores'] === 'number') {
+        counts.blockingNewBeforeIgnores = c['blocking-new-before-ignores'];
+    }
     const failOnNew = c['fail-on-new'];
     if (FAIL_ON_SEVERITIES.includes(failOnNew)) {
         counts.failOnNew = failOnNew;
@@ -32090,6 +32108,21 @@ function readComparison(body) {
         counts.notComparedReason = reason;
     }
     return counts;
+}
+/** The report's ignored CVEs, read leniently: none from an older CLI, and only entries with an id. */
+function readIgnored(report) {
+    if (!Array.isArray(report.ignored)) {
+        return [];
+    }
+    return report.ignored
+        .filter((e) => !!e && typeof e === 'object' && typeof e.id === 'string')
+        .map((e) => ({
+        id: e.id,
+        reason: typeof e.reason === 'string' ? e.reason : '',
+        expires: typeof e.expires === 'string' ? e.expires : '',
+        components: Array.isArray(e.components) ? e.components.filter((c) => typeof c === 'string') : [],
+        rule: typeof e.rule === 'string' ? e.rule : '',
+    }));
 }
 /** Done; for `scan gate`, the gate passed. */
 const EXIT_DONE = 0;
@@ -32112,12 +32145,14 @@ function withoutInputs(env) {
     return Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('INPUT_')));
 }
 /**
- * Runs the CLI at `analyzerPath`. Its stderr is its progress, passed to `log` line by line as it comes, so
- * a wait of hours shows in the job log. Its stdout is kept for the JSON document it ends with.
+ * Runs the CLI at `analyzerPath`, in `cwd` (the action's own by default). Its stderr is its progress, passed to
+ * `log` line by line as it comes, so a wait of hours shows in the job log. Its stdout is kept for the JSON
+ * document it ends with.
  */
-function spawnCli(analyzerPath, log) {
+function spawnCli(analyzerPath, log, cwd) {
     return ({ args, env, timeoutSeconds }) => new Promise((resolve, reject) => {
         const child = (0,external_child_process_namespaceObject.spawn)(analyzerPath, args, {
+            ...(cwd ? { cwd } : {}),
             // Without the step's inputs (`INPUT_*`), so the CLI never sees the github-token.
             env: { ...withoutInputs(process.env), ...env },
             stdio: ['ignore', 'pipe', 'pipe'],
@@ -32230,18 +32265,16 @@ function targetArgs(target) {
         ...(target.findTimeoutSeconds !== undefined ? ['--find-timeout', `${target.findTimeoutSeconds}s`] : []),
     ];
 }
-function scanGateArgs({ target, failOn, comparison, junit, timeoutSeconds, outDir }) {
-    // Whole seconds, so the CLI reads the duration exactly as the action did.
+function scanGateArgs({ target, failOn, config, comparison, junit, timeoutSeconds, outDir, }) {
     return [
         'scan',
         'gate',
         ...targetArgs(target),
-        '--fail-on',
-        failOn,
-        '--timeout',
-        `${timeoutSeconds}s`,
-        '--out-dir',
-        outDir,
+        ...(config ? ['--config', config] : []),
+        ...(failOn ? ['--fail-on', failOn] : []),
+        // Whole seconds, so the CLI reads the duration exactly as the action did.
+        ...(timeoutSeconds !== undefined ? ['--timeout', `${timeoutSeconds}s`] : []),
+        ...(outDir ? ['--out-dir', outDir] : []),
         ...(comparison ? ['--fail-on-new', comparison.failOnNew, '--base-scan', comparison.baseScan] : []),
         ...(junit ? ['--junit', external_path_namespaceObject.resolve(junit)] : []),
     ];
@@ -32582,24 +32615,56 @@ async function runMode(inputs, deps) {
     }
 }
 /**
+ * The config file and `fail-on` of the gate. A `config` input that names no file throws. With no `fail-on` input
+ * and no config file (the input, `ANALYZER_CI_CONFIG`, or `exein-ci-config.toml` in the workspace), the action
+ * passes `fail-on fix-now` itself, its default since v3, over the bare CLI's `critical`. Otherwise it leaves
+ * `fail-on` unset, so the CLI reads it from the file, or the input wins over the file.
+ */
+function resolveGateConfig(inputs, deps) {
+    const resolved = {};
+    if (inputs.config) {
+        const file = external_path_namespaceObject.resolve(deps.workdir, inputs.config);
+        if (!deps.fileExists(file)) {
+            throw new Error(`config: ${inputs.config} does not exist (looked for ${file})`);
+        }
+        resolved.config = file;
+    }
+    const hasFile = resolved.config !== undefined ||
+        !!deps.configEnv ||
+        deps.fileExists(external_path_namespaceObject.join(deps.workdir, CI_CONFIG_FILE));
+    if (inputs.failOn) {
+        resolved.failOn = inputs.failOn;
+    }
+    else if (!hasFile) {
+        resolved.failOn = DEFAULT_FAIL_ON;
+    }
+    return resolved;
+}
+/**
  * `gate: true`: uploads the image (or takes a scan made earlier, or the latest scan of an object key's commit),
  * then runs `analyzer scan gate`, which waits until the scan finishes and its CVE classification settles,
  * downloads the SBOM, VEX and report, and decides.
  */
 async function runGate(inputs, deps) {
-    const deadline = new Deadline(deps, inputs.timeoutSeconds);
+    const waitSeconds = inputs.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
+    const deadline = new Deadline(deps, waitSeconds);
     const env = cliEnv(inputs.apiKey, inputs.apiUrl);
     const { target } = inputs;
     // The comment's key: the object as the inputs name it. With scan-id, the object of the scan, once known.
     let key = 'scanId' in target ? undefined : 'objectKey' in target ? target.objectKey : objectName(target);
     let link;
     try {
+        // Before the upload, so a config input that names no file costs nothing.
+        const gateConfig = resolveGateConfig(inputs, deps);
         let gateTarget;
+        // Passed as --timeout only with the timeout input, so the config file can set it. Without it, the step still
+        // stops an upload after the default, and the CLI's own timeout counts from the gate's start.
+        const timeLeft = (left) => (inputs.timeoutSeconds !== undefined ? left : undefined);
         let timeoutSeconds;
         if ('scanId' in target) {
             gateTarget = target;
             deps.setOutput('scan-id', target.scanId);
-            timeoutSeconds = deadline.secondsLeft(target.scanId);
+            timeoutSeconds = timeLeft(deadline.secondsLeft(target.scanId));
         }
         else if ('objectKey' in target) {
             // The CLI finds the scan, and its report names it. Nothing ran before, so the whole timeout is left.
@@ -32611,19 +32676,18 @@ async function runGate(inputs, deps) {
         }
         else {
             // The timeout counts the upload, so the runner stops an upload that stalls.
-            const made = await scanNew(deps.cli, env, target, inputs.timeoutSeconds);
+            const made = await scanNew(deps.cli, env, target, waitSeconds);
             announce(made, deps);
             gateTarget = { scanId: made.id };
             link = made.url;
-            timeoutSeconds = deadline.secondsLeft(made.id);
+            timeoutSeconds = timeLeft(deadline.secondsLeft(made.id));
         }
         const report = await scanGate(deps.cli, env, {
             target: gateTarget,
-            failOn: inputs.failOn,
+            ...gateConfig,
             ...(inputs.comparison ? { comparison: inputs.comparison } : {}),
             ...(inputs.junit ? { junit: inputs.junit } : {}),
-            timeoutSeconds,
-            outDir: deps.outDir,
+            ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
         });
         deps.setOutput('scan-id', report['scan-id']);
         deps.setOutput('object-id', report['object-id']);
@@ -32638,6 +32702,10 @@ async function runGate(inputs, deps) {
         const fixNow = reportFixNow(report);
         if (fixNow) {
             deps.setOutput('fix-now', String(fixNow.total));
+        }
+        // Empty from a CLI that sends no ignore list.
+        if (Array.isArray(report.ignored)) {
+            deps.setOutput('ignored', String(readIgnored(report).length));
         }
         // Empty when no comparison ran, as when fail-on-new is unset.
         const comparison = readComparison(report.comparison);
@@ -32657,9 +32725,10 @@ async function runGate(inputs, deps) {
                 deps.setOutput(output, file);
             }
         }
-        await deps.writeSummary(renderSummary(report));
+        const context = { failOnByAction: !inputs.failOn && gateConfig.failOn !== undefined };
+        await deps.writeSummary(renderSummary(report, undefined, context));
         key ??= report['object-id'];
-        await deps.prComment?.(key, renderSummary(report, key));
+        await deps.prComment?.(key, renderSummary(report, key, context));
         return report;
     }
     catch (err) {
@@ -32716,13 +32785,59 @@ function reportFixNow(report) {
     return ((counts ? fixNowCount(counts) : undefined) ??
         (typeof topLevel === 'number' ? { total: topLevel } : undefined));
 }
+/** The config file's name, as the report gives its path; `exein-ci-config.toml` when it gives none. */
+function configName(report) {
+    const file = report.config?.path;
+    return typeof file === 'string' && file ? external_path_namespaceObject.basename(file) : CI_CONFIG_FILE;
+}
+/** Where `fail-on` came from, from the report's `sources`; undefined from a CLI that sends none. */
+function failOnSource(report, context) {
+    const source = report.sources?.['fail-on'];
+    if (context.failOnByAction) {
+        return "the action's default";
+    }
+    switch (source) {
+        case 'flag':
+            return 'the fail-on input';
+        case 'file':
+            return codeSpan(configName(report));
+        case 'default':
+            return "the CLI's default";
+        default:
+            return undefined;
+    }
+}
+/** `s` as the text of a Markdown table cell, on one line, with no pipe or HTML of its own. */
+function cell(s) {
+    return s
+        .replace(/\r?\n/g, ' ')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/\|/g, '\\|');
+}
+/** The ignored CVEs, folded: a table of each with its reason, expiry and components. */
+function renderIgnored(ignored, file) {
+    return [
+        '<details>',
+        `<summary>${ignored.length} ${ignored.length === 1 ? 'CVE' : 'CVEs'} ignored by ${cell(file)}</summary>`,
+        '',
+        '| CVE | Reason | Expires | Components | Rule |',
+        '|---|---|---|---|---|',
+        ...ignored.map((e) => `| ${codeSpan(cell(e.id))} | ${cell(e.reason)} | ${cell(e.expires)} | ` +
+            `${e.components.length > 0 ? cell(e.components.join(', ')) : 'all'} | ${cell(e.rule)} |`),
+        '',
+        '</details>',
+    ];
+}
 /**
  * The job summary: the decision and why, and a table of the counts per severity. With `object`, the comment
  * on the pull request, whose heading names the object, as a workflow may gate several.
  */
-function renderSummary(report, object) {
+function renderSummary(report, object, context = {}) {
     const failOn = report['fail-on'];
     const counts = report['cve-counts'];
+    const ignored = readIgnored(report);
     const lines = [
         `## Exein Analyzer release gate: ${report.passed ? 'passed' : 'failed'}${object ? ` for ${codeSpan(object)}` : ''}`,
         '',
@@ -32742,6 +32857,18 @@ function renderSummary(report, object) {
     }
     if (report.failures.length > 0) {
         lines.push(...report.failures.map((f) => `- ${f}`), '');
+    }
+    const source = failOnSource(report, context);
+    if (source) {
+        lines.push(`fail-on \`${failOn}\` from ${source}.`, '');
+    }
+    if (ignored.length > 0) {
+        // The verdict counts after the ignore list; the table below counts every CVE.
+        const before = report['blocking-before-ignores'];
+        const blocking = report.blocking;
+        lines.push(`Blocking: ${typeof blocking === 'number' ? (blocking > 0 ? `**${blocking}**` : '0') : 'unknown'} after the ignore list` +
+            `${typeof before === 'number' ? ` (${before} before)` : ''}; ` +
+            `${ignored.length} ${ignored.length === 1 ? 'CVE' : 'CVEs'} ignored by ${codeSpan(configName(report))}.`, '', ...renderIgnored(ignored, configName(report)), '');
     }
     const fixNow = reportFixNow(report);
     if (fixNow !== undefined) {
@@ -32774,6 +32901,9 @@ function renderSummary(report, object) {
             const cell = !gated.has(s) ? 'not gated' : blocks > 0 ? `**${blocks}**` : '0';
             return `| ${capitalize(s)} | ${t.all} | ${t.reachable} | ${t.unreachable} | ${t.unresolved} | ${cell} |`;
         }));
+        if (ignored.length > 0) {
+            lines.push('', 'The table counts every CVE, before the ignore list.');
+        }
         if (counts.classification === 'not-applicable') {
             lines.push('', 'This scan has no reachability classification, so each of its CVEs counts as unresolved.');
         }
@@ -32793,7 +32923,10 @@ function renderComparisonLine(c) {
     const severities = c.failOnNew
         ? FAIL_ON_SEVERITIES.slice(0, FAIL_ON_SEVERITIES.indexOf(c.failOnNew) + 1).join('/')
         : 'blocking';
-    const blocking = c.blockingNew === undefined ? 'unknown' : c.blockingNew > 0 ? `**${c.blockingNew}**` : '0';
+    const before = c.blockingNewBeforeIgnores !== undefined && c.blockingNewBeforeIgnores !== c.blockingNew
+        ? ` (${c.blockingNewBeforeIgnores} before the ignore list)`
+        : '';
+    const blocking = (c.blockingNew === undefined ? 'unknown' : c.blockingNew > 0 ? `**${c.blockingNew}**` : '0') + before;
     const totals = ['new', 'fixed', 'remaining']
         .filter((list) => c[list] !== undefined)
         .map((list) => `${c[list]} ${list}`);
@@ -32877,7 +33010,10 @@ async function main() {
                     await summary.addRaw(markdown).write();
                 }
             },
-            outDir: process.cwd(),
+            // The CLI runs here too, so it finds exein-ci-config.toml where the action looks for it.
+            workdir: process.cwd(),
+            fileExists: external_fs_namespaceObject.existsSync,
+            ...(process.env.ANALYZER_CI_CONFIG ? { configEnv: process.env.ANALYZER_CI_CONFIG } : {}),
             now: Date.now,
             setFailed: setFailed,
             ...(prComment ? { prComment } : {}),
