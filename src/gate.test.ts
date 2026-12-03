@@ -1453,7 +1453,7 @@ describe('the config file', () => {
       r = await run(UNSET, { gate: done(report({ 'fail-on': 'fix-now', 'fix-now': 0 })) });
     });
 
-    it('passes fail-on fix-now and the timeout left of 5h30m, the defaults of the action', () => {
+    it('passes fail-on fix-now and the timeout left of 1h, the defaults of the action', () => {
       assert.deepEqual(gateArgs(r), [
         'scan',
         'gate',
@@ -1462,7 +1462,7 @@ describe('the config file', () => {
         '--fail-on',
         'fix-now',
         '--timeout',
-        '19800s',
+        '3600s',
         '--format',
         'json',
       ]);
@@ -1473,12 +1473,12 @@ describe('the config file', () => {
     });
   });
 
-  it('passes the timeout of 5h30m by object key, with neither a timeout input nor a config file', async () => {
+  it('passes the timeout of 1h by object key, with neither a timeout input nor a config file', async () => {
     const r = await run(
       gate({ failOn: undefined, timeoutSeconds: undefined, target: { objectKey: 'gateway-firmware' } }),
     );
     const args = r.calls[0].args;
-    assert.equal(args[args.indexOf('--timeout') + 1], '19800s');
+    assert.equal(args[args.indexOf('--timeout') + 1], '3600s');
   });
 
   it('leaves the timeout to the config file by object key', async () => {

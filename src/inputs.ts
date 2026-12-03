@@ -26,8 +26,11 @@ export const DEFAULT_FAIL_ON: FailOn = 'fix-now';
 /** The file the CLI finds in its working directory, the repository's gate policy (CLI v1.2.0). */
 export const CI_CONFIG_FILE = 'exein-ci-config.toml';
 
-/** How long the step waits when `timeout` is unset: 5h30m, the CLI's default too. */
-export const DEFAULT_TIMEOUT_SECONDS = 19_800;
+/**
+ * How long the step waits when `timeout` is unset: 1h, the CLI's default too. A long scan sets `[gate] timeout` in
+ * exein-ci-config.toml, or the `timeout` input.
+ */
+export const DEFAULT_TIMEOUT_SECONDS = 3_600;
 
 /** The Analyzer CLI release this major of the action is built for. */
 export const DEFAULT_CLI_VERSION = 'v1.2.0';

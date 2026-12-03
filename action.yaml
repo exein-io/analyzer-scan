@@ -85,7 +85,7 @@ inputs:
     description: 'Gate: id of the scan to compare with, such as the scan of the last release of the same object. Needs fail-on-new, and CLI v1.2.0 or later'
     required: false
   timeout:
-    description: 'How long the step waits for the scan, counted from its start, such as 5h30m, 90m or 45s. Unset, the default: 5h30m, or the timeout of exein-ci-config.toml for the gate, counted from the start of analyzer scan gate. An input wins over the file. Read by the gate, and by gate status, which waits 20m at most. gate false does not wait'
+    description: 'How long the step waits for the scan, counted from its start, such as 5h30m, 90m or 45s. Unset, the default: 1h, or the timeout of exein-ci-config.toml for the gate, counted from the start of analyzer scan gate. An input wins over the file. A long scan sets [gate] timeout in the file or this input, and timeout-minutes above it plus the upload. Out of time, the gate fails with no decision (CLI exit 2). Read by the gate, and by gate status, which waits 20m at most. gate false does not wait'
     required: false
   config:
     description: 'Gate: path to the config file, passed as --config to analyzer scan gate; the step fails when it does not exist. Unset, the default: the CLI reads exein-ci-config.toml in the workspace when there is one. Needs CLI v1.2.0 or later'

@@ -21,6 +21,7 @@ v3 changes what the gate fails on by default (RFC D6, ADR D-083):
 
 - `fail-on` defaults to `fix-now` instead of `critical`, unless an [`exein-ci-config.toml`](#configure-with-exein-ci-configtoml) sets it. A gate without `fail-on` now fails on any [fix-now CVE](#gate-on-fix-now), reachable and in CISA KEV or above the EPSS threshold, whatever its severity, and no longer on a reachable or unresolved critical CVE that is not fix-now.
 - `cli-version` defaults to `v1.2.0`, the first CLI release with the fix-now gate.
+- `timeout` defaults to `1h` instead of v2's (and the v3 draft's) `5h30m`, so a stuck gate no longer holds a runner for hours. A scan that takes longer needs `[gate] timeout` in [`exein-ci-config.toml`](#configure-with-exein-ci-configtoml) or the `timeout` input, and a job `timeout-minutes` above it plus the upload. Out of time, the gate fails with no decision.
 
 To keep the v2 behavior, set `fail-on: critical`. It works as before:
 
@@ -190,7 +191,7 @@ With that file in the workspace, a gate step with no `fail-on` fails on high and
 version = 1
 
 [gate]
-timeout = "5h30m"        # input timeout
+timeout = "3h"           # input timeout; 1h by default
 find-timeout = "2m"      # input find-timeout
 
 [gate.cve]
@@ -209,7 +210,9 @@ junit = "analyzer-evidence/junit.xml"   # input junit
 out-dir = "analyzer-evidence"           # where the SBOM, VEX and report go
 ```
 
-How a value is chosen, for each one: **input > file > default**. Each input maps to the CLI flag of the same name, and the action passes it only when it is set, so an unset input leaves the value to the file. With neither an input nor a file, the action keeps its own defaults: `fail-on: fix-now` (the bare CLI's default is `critical`) and `timeout: 5h30m`. Without a `timeout` input, the file's timeout counts from the start of `analyzer scan gate`, and the step still stops an upload after 5h30m.
+How a value is chosen, for each one: **input > file > default**. Each input maps to the CLI flag of the same name, and the action passes it only when it is set, so an unset input leaves the value to the file. With neither an input nor a file, the action keeps its own defaults: `fail-on: fix-now` (the bare CLI's default is `critical`) and `timeout: 1h`. Without a `timeout` input, the file's timeout counts from the start of `analyzer scan gate`, and the step still stops an upload after 1h.
+
+A gate that runs out of time fails the step with no decision (the CLI's exit 2) and says how to gate the scan later. A scan that takes longer than an hour needs `[gate] timeout` in the file, or the `timeout` input, and a job `timeout-minutes` above it plus the upload.
 
 The CLI finds `exein-ci-config.toml` in the workspace. To use another path, set the `config` input, which the action passes as `--config`; the step fails when that file does not exist. The CLI also reads the path in `ANALYZER_CI_CONFIG`. The file is strict: `version` is required, an unknown key, a missing `reason` or `expires`, or an API key or URL in the file stops the gate before the upload with no result, naming the file, line and column. `[gate.malware]`, `[gate.crypto]`, `[gate.hardening]`, `[gate.password-hash]`, `[gate.capabilities]`, `[gate.licenses]` and `[gate.secrets]` are reserved and refused by CLI 1.x. Credentials stay in `api-key` and the `ANALYZER_API_KEY` secret.
 
@@ -260,8 +263,9 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
-    # A CVE analysis can take hours; GitHub-hosted jobs stop at 6 h.
-    timeout-minutes: 360
+    # The gate's 1h and the upload. A longer scan raises [gate] timeout in
+    # exein-ci-config.toml, and this above it plus the upload.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
 
@@ -493,7 +497,7 @@ jobs:
   gate:
     needs: upload
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 120
     steps:
       - uses: exein-io/analyzer-scan@v3
         with:
@@ -666,7 +670,7 @@ The SBOM, VEX and report land in the working directory, or the config file's `ou
 | `commit` | no | the pull request's head on a pull request event | Commit the scan records. See [the version of a scan](#the-version-of-a-scan). To [gate by object key](#gate-in-another-job-by-object-key), the commit whose scan to gate. Not with `scan-id` |
 | `digest` | no | — | Image digest the scan records, such as `sha256:…`. Passed to `analyzer scan new` only when set, and needs CLI v1.2.0 or later ([version support](#the-version-of-a-scan)). Not with `scan-id` |
 | `cli-version` | no | `v1.2.0` | [Analyzer CLI](https://github.com/exein-io/homebrew-tools) release to run. v3 of this action needs CLI v1. An older CLI than v1.2.0 refuses the inputs that need it: see [CLI versions](#cli-versions) |
-| `timeout` | no | unset: the [config file's](#configure-with-exein-ci-configtoml), else `5h30m` | How long the step waits for the scan, counted from its start, such as `5h30m`, `90m` or `45s`. Passed to the gate only when set, and then it wins over the config file. Read by the gate, and by `gate: status`, which waits 20m at most. `gate: false` doesn't wait. Keep it under the job's `timeout-minutes`, so the step can report the scan id |
+| `timeout` | no | unset: the [config file's](#configure-with-exein-ci-configtoml), else `1h` | How long the step waits for the scan, counted from its start, such as `5h30m`, `90m` or `45s`. Passed to the gate only when set, and then it wins over the config file. Read by the gate, and by `gate: status`, which waits 20m at most. `gate: false` doesn't wait. Keep it under the job's `timeout-minutes`, so the step can report the scan id. Out of time, the gate fails with no decision; a long scan raises it here or in the file's `[gate] timeout` |
 
 Release gate inputs:
 

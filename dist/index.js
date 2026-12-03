@@ -31799,8 +31799,11 @@ const FAIL_ON_VALUES = [...FAIL_ON_SEVERITIES, 'fix-now', 'none'];
 const DEFAULT_FAIL_ON = 'fix-now';
 /** The file the CLI finds in its working directory, the repository's gate policy (CLI v1.2.0). */
 const CI_CONFIG_FILE = 'exein-ci-config.toml';
-/** How long the step waits when `timeout` is unset: 5h30m, the CLI's default too. */
-const DEFAULT_TIMEOUT_SECONDS = 19_800;
+/**
+ * How long the step waits when `timeout` is unset: 1h, the CLI's default too. A long scan sets `[gate] timeout` in
+ * exein-ci-config.toml, or the `timeout` input.
+ */
+const DEFAULT_TIMEOUT_SECONDS = 3_600;
 /** The Analyzer CLI release this major of the action is built for. */
 const DEFAULT_CLI_VERSION = 'v1.2.0';
 function parseMode(value) {
@@ -32680,7 +32683,7 @@ async function runGate(inputs, deps) {
         let gateTarget;
         // Without the timeout input, a config file sets the timeout: then no --timeout is passed, the step still stops
         // an upload after the default, and the CLI's own timeout counts from the gate's start. With neither, the
-        // action keeps its default counted from the step's start, as the CLI's 5h30m plus the upload could pass the
+        // action keeps its default counted from the step's start, as the CLI's 1h plus the upload could pass the
         // job's timeout.
         const passTimeout = inputs.timeoutSeconds !== undefined || !hasFile;
         const timeLeft = (left) => (passTimeout ? left : undefined);

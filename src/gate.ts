@@ -216,7 +216,7 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
     let gateTarget: GateArgs['target'];
     // Without the timeout input, a config file sets the timeout: then no --timeout is passed, the step still stops
     // an upload after the default, and the CLI's own timeout counts from the gate's start. With neither, the
-    // action keeps its default counted from the step's start, as the CLI's 5h30m plus the upload could pass the
+    // action keeps its default counted from the step's start, as the CLI's 1h plus the upload could pass the
     // job's timeout.
     const passTimeout = inputs.timeoutSeconds !== undefined || !hasFile;
     const timeLeft = (left: number) => (passTimeout ? left : undefined);
