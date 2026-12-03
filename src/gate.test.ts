@@ -101,7 +101,7 @@ const noResult = (error: string): Reply => ({ code: 2, json: { error } });
 const CONNECTION = {
   apiKey: 'test-key',
   apiUrl: 'https://analyzer.example.com/api/',
-  cliVersion: 'v1.0.0',
+  cliVersion: 'v1.2.0',
 };
 
 const BY_KEY: Upload = {
@@ -1450,10 +1450,10 @@ describe('the config file', () => {
   describe('neither a fail-on input nor a config file', () => {
     let r: Run;
     before(async () => {
-      r = await run(UNSET);
+      r = await run(UNSET, { gate: done(report({ 'fail-on': 'fix-now', 'fix-now': 0 })) });
     });
 
-    it('passes fail-on fix-now, the default of the action', () => {
+    it('passes fail-on fix-now and the timeout left of 5h30m, the defaults of the action', () => {
       assert.deepEqual(gateArgs(r), [
         'scan',
         'gate',
@@ -1461,14 +1461,33 @@ describe('the config file', () => {
         SCAN_ID,
         '--fail-on',
         'fix-now',
+        '--timeout',
+        '19800s',
         '--format',
         'json',
       ]);
     });
 
     it('says the action set fail-on', () => {
-      assert.ok(r.summaries[0].includes("fail-on `critical` from the action's default."));
+      assert.ok(r.summaries[0].includes("fail-on `fix-now` from the action's default."));
     });
+  });
+
+  it('passes the timeout of 5h30m by object key, with neither a timeout input nor a config file', async () => {
+    const r = await run(
+      gate({ failOn: undefined, timeoutSeconds: undefined, target: { objectKey: 'gateway-firmware' } }),
+    );
+    const args = r.calls[0].args;
+    assert.equal(args[args.indexOf('--timeout') + 1], '19800s');
+  });
+
+  it('leaves the timeout to the config file by object key', async () => {
+    const r = await run(
+      gate({ failOn: undefined, timeoutSeconds: undefined, target: { objectKey: 'gateway-firmware' } }),
+      {},
+      { files: [CONFIG] },
+    );
+    assert.ok(!r.calls[0].args.includes('--timeout'));
   });
 
   it('passes the fail-on and timeout inputs over a config file', async () => {
@@ -1497,6 +1516,19 @@ describe('the config file', () => {
     assert.ok(!args.includes('--fail-on'));
   });
 
+  it('passes the config input to scan new too, which checks the file before it uploads', async () => {
+    const file = path.join(OUT_DIR, 'ci', 'gate.toml');
+    const r = await run(gate({ config: 'ci/gate.toml' }), {}, { files: [file] });
+    const args = r.calls[0].args;
+    assert.equal(args[1], 'new');
+    assert.equal(args[args.indexOf('--config') + 1], file);
+  });
+
+  it('passes no --config to scan new without the config input', async () => {
+    const r = await run(UNSET, {}, { files: [CONFIG] });
+    assert.ok(!r.calls[0].args.includes('--config'));
+  });
+
   describe('a config input that names no file', () => {
     let r: Run;
     before(async () => {
@@ -1512,9 +1544,41 @@ describe('the config file', () => {
     });
   });
 
+  describe('a config file with a CLI older than v1.2.0, which would not read it', () => {
+    let r: Run;
+    before(async () => {
+      r = await run({ ...UNSET, cliVersion: 'v1.1.0' }, {}, { files: [CONFIG] });
+    });
+
+    it("fails before the upload, instead of gating on the old CLI's critical", () => {
+      assert.match(r.error?.message ?? '', /^cli-version v1\.1\.0 does not read exein-ci-config\.toml/);
+      assert.equal(r.calls.length, 0);
+    });
+  });
+
+  it('runs a config file with a release candidate of v1.2.0', async () => {
+    const r = await run({ ...UNSET, cliVersion: 'v1.2.0-rc.1' }, {}, { files: [CONFIG] });
+    assert.equal(r.error, undefined);
+  });
+
+  it('runs an old CLI without a config file, with fix-now passed', async () => {
+    const r = await run(
+      { ...UNSET, cliVersion: 'v1.1.0' },
+      { gate: done(report({ 'fail-on': 'fix-now', 'fix-now': 0 })) },
+    );
+    assert.ok(gateArgs(r).includes('fix-now'));
+  });
+
   it('outputs the number of ignored CVEs', async () => {
     const r = await run(UNSET, { gate: done(report({ ignored: [IGNORED], 'blocking-before-ignores': 1 })) });
     assert.equal(r.outputs.get('ignored'), '1');
+  });
+
+  it('counts a CVE ignored of both fail-on and fail-on-new once', async () => {
+    const both = [IGNORED, { ...IGNORED, rule: 'fail-on-new' }];
+    const r = await run(UNSET, { gate: done(report({ ignored: both, 'blocking-before-ignores': 1 })) });
+    assert.equal(r.outputs.get('ignored'), '1');
+    assert.ok(r.summaries[0].includes('1 CVE ignored by `exein-ci-config.toml`.'));
   });
 
   it('outputs no ignored count from a CLI that sends no ignore list', async () => {

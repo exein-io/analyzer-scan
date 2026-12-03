@@ -144,6 +144,8 @@ export interface GateConfig {
   config?: string;
   /** `--fail-on`: the input, or `DEFAULT_FAIL_ON` when neither the input nor a config file sets it. */
   failOn?: FailOn;
+  /** Whether the CLI reads a config file: the `config` input, `ANALYZER_CI_CONFIG`, or one in the workspace. */
+  hasFile: boolean;
 }
 
 /**
@@ -152,11 +154,22 @@ export interface GateConfig {
  * passes `fail-on fix-now` itself, its default since v3, over the bare CLI's `critical`. Otherwise it leaves
  * `fail-on` unset, so the CLI reads it from the file, or the input wins over the file.
  */
+/**
+ * Whether a `cli-version` such as `v1.1.0` is older than v1.2.0, the first CLI that reads `exein-ci-config.toml`.
+ * A version it can't parse counts as recent enough: the CLI refuses what it doesn't know.
+ */
+export function readsNoConfigFile(cliVersion: string): boolean {
+  const m = /^v?(\d+)\.(\d+)\.\d+/.exec(cliVersion);
+  if (!m) return false;
+  const [major, minor] = [Number(m[1]), Number(m[2])];
+  return major < 1 || (major === 1 && minor < 2);
+}
+
 export function resolveGateConfig(
-  inputs: Pick<GateInputs, 'config' | 'failOn'>,
+  inputs: Pick<GateInputs, 'config' | 'failOn' | 'cliVersion'>,
   deps: Pick<Deps, 'workdir' | 'fileExists' | 'configEnv'>,
 ): GateConfig {
-  const resolved: GateConfig = {};
+  const resolved: Omit<GateConfig, 'hasFile'> = {};
   if (inputs.config) {
     const file = path.resolve(deps.workdir, inputs.config);
     if (!deps.fileExists(file)) {
@@ -168,12 +181,20 @@ export function resolveGateConfig(
     resolved.config !== undefined ||
     !!deps.configEnv ||
     deps.fileExists(path.join(deps.workdir, CI_CONFIG_FILE));
+  // Without --fail-on, an older CLI would gate on its own default (critical) and never read the file: weaker
+  // than the file asks, without a word. Stop before the upload instead.
+  if (hasFile && readsNoConfigFile(inputs.cliVersion)) {
+    throw new Error(
+      `cli-version ${inputs.cliVersion} does not read ${CI_CONFIG_FILE}, which this run has (config input, ` +
+        `ANALYZER_CI_CONFIG or the workspace). Use cli-version v1.2.0 or later, or remove the file.`,
+    );
+  }
   if (inputs.failOn) {
     resolved.failOn = inputs.failOn;
   } else if (!hasFile) {
     resolved.failOn = DEFAULT_FAIL_ON;
   }
-  return resolved;
+  return { ...resolved, hasFile };
 }
 
 /**
@@ -191,11 +212,14 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
   let link: string | undefined;
   try {
     // Before the upload, so a config input that names no file costs nothing.
-    const gateConfig = resolveGateConfig(inputs, deps);
+    const { hasFile, ...gateConfig } = resolveGateConfig(inputs, deps);
     let gateTarget: GateArgs['target'];
-    // Passed as --timeout only with the timeout input, so the config file can set it. Without it, the step still
-    // stops an upload after the default, and the CLI's own timeout counts from the gate's start.
-    const timeLeft = (left: number) => (inputs.timeoutSeconds !== undefined ? left : undefined);
+    // Without the timeout input, a config file sets the timeout: then no --timeout is passed, the step still stops
+    // an upload after the default, and the CLI's own timeout counts from the gate's start. With neither, the
+    // action keeps its default counted from the step's start, as the CLI's 5h30m plus the upload could pass the
+    // job's timeout.
+    const passTimeout = inputs.timeoutSeconds !== undefined || !hasFile;
+    const timeLeft = (left: number) => (passTimeout ? left : undefined);
     let timeoutSeconds: number | undefined;
     if ('scanId' in target) {
       gateTarget = target;
@@ -204,7 +228,7 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
     } else if ('objectKey' in target) {
       // The CLI finds the scan, and its report names it. Nothing ran before, so the whole timeout is left.
       gateTarget = target;
-      timeoutSeconds = inputs.timeoutSeconds;
+      timeoutSeconds = passTimeout ? waitSeconds : undefined;
       // Said in the log, since an empty file-path and scan-type pick this mode.
       deps.log.info(
         `No file-path or scan-type, so nothing is uploaded: gating the latest scan of object-key ${target.objectKey}` +
@@ -212,7 +236,8 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
       );
     } else {
       // The timeout counts the upload, so the runner stops an upload that stalls.
-      const made = await scanNew(deps.cli, env, target, waitSeconds);
+      // With the config input, scan new checks that file before it uploads, as it does a discovered one.
+      const made = await scanNew(deps.cli, env, target, waitSeconds, gateConfig.config);
       announce(made, deps);
       gateTarget = { scanId: made.id };
       link = made.url;
@@ -241,7 +266,7 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
     }
     // Empty from a CLI that sends no ignore list.
     if (Array.isArray(report.ignored)) {
-      deps.setOutput('ignored', String(readIgnored(report).length));
+      deps.setOutput('ignored', String(ignoredCount(readIgnored(report))));
     }
     // Empty when no comparison ran, as when fail-on-new is unset.
     const comparison = readComparison(report.comparison);
@@ -375,17 +400,24 @@ function cell(s: string): string {
     .replace(/\|/g, '\\|');
 }
 
+/** How many CVEs the ignore list cleared: a CVE cleared of both fail-on and fail-on-new has an entry for each. */
+function ignoredCount(ignored: IgnoredCve[]): number {
+  return new Set(ignored.map((e) => e.id)).size;
+}
+
 /** The ignored CVEs, folded: a table of each with its reason, expiry and components. */
 function renderIgnored(ignored: IgnoredCve[], file: string): string[] {
+  const count = ignoredCount(ignored);
   return [
     '<details>',
-    `<summary>${ignored.length} ${ignored.length === 1 ? 'CVE' : 'CVEs'} ignored by ${cell(file)}</summary>`,
+    `<summary>${count} ${count === 1 ? 'CVE' : 'CVEs'} ignored by ${cell(file)}</summary>`,
     '',
     '| CVE | Reason | Expires | Components | Rule |',
     '|---|---|---|---|---|',
     ...ignored.map(
       (e) =>
-        `| ${codeSpan(cell(e.id))} | ${cell(e.reason)} | ${cell(e.expires)} | ` +
+        // In a code span an entity shows as written, so only the line breaks and pipes are escaped.
+        `| ${codeSpan(e.id.replace(/\r?\n/g, ' ').replace(/\|/g, '\\|'))} | ${cell(e.reason)} | ${cell(e.expires)} | ` +
         `${e.components.length > 0 ? cell(e.components.join(', ')) : 'all'} | ${cell(e.rule)} |`,
     ),
     '',
@@ -429,7 +461,7 @@ export function renderSummary(report: GateReport, object?: string, context: Summ
     lines.push(
       `Blocking: ${typeof blocking === 'number' ? (blocking > 0 ? `**${blocking}**` : '0') : 'unknown'} after the ignore list` +
         `${typeof before === 'number' ? ` (${before} before)` : ''}; ` +
-        `${ignored.length} ${ignored.length === 1 ? 'CVE' : 'CVEs'} ignored by ${codeSpan(configName(report))}.`,
+        `${ignoredCount(ignored)} ${ignoredCount(ignored) === 1 ? 'CVE' : 'CVEs'} ignored by ${codeSpan(configName(report))}.`,
       '',
       ...renderIgnored(ignored, configName(report)),
       '',

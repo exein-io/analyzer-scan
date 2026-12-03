@@ -391,16 +391,21 @@ function scanNewArgs(upload: Upload): string[] {
   ];
 }
 
-/** `analyzer scan new`: uploads the image, which starts a scan. The runner stops it after `timeoutSeconds`. */
+/**
+ * `analyzer scan new`: uploads the image, which starts a scan. The runner stops it after `timeoutSeconds`. With
+ * `config`, passed as `--config` (CLI v1.2.0), the CLI checks that config file before it uploads anything.
+ */
 export async function scanNew(
   cli: CliRunner,
   env: CliEnv,
   upload: Upload,
   timeoutSeconds?: number,
+  config?: string,
 ): Promise<NewScan> {
   // CLI v1.2.0 and later read the commit from GITHUB_SHA; v1.1.0 ignores it.
   const newEnv = upload.defaultCommit ? { ...env, GITHUB_SHA: upload.defaultCommit } : env;
-  const { json } = await run(cli, newEnv, scanNewArgs(upload), [EXIT_DONE], timeoutSeconds);
+  const args = [...scanNewArgs(upload), ...(config ? ['--config', config] : [])];
+  const { json } = await run(cli, newEnv, args, [EXIT_DONE], timeoutSeconds);
   const scan = json as NewScan;
   if (typeof scan.id !== 'string') {
     throw new CliError(EXIT_DONE, `analyzer scan new printed no scan id: ${JSON.stringify(json)}`);
