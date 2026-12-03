@@ -3,6 +3,7 @@ import {
   cliEnv,
   fixNowCount,
   readComparison,
+  readIgnored,
   scanGate,
   scanNew,
   scanStatus,
@@ -11,6 +12,7 @@ import {
   type FixNow,
   type GateArgs,
   type GateReport,
+  type IgnoredCve,
   type NewScan,
   type ScanStatus,
 } from './analyzer.js';
@@ -237,6 +239,10 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
     if (fixNow) {
       deps.setOutput('fix-now', String(fixNow.total));
     }
+    // Empty from a CLI that sends no ignore list.
+    if (Array.isArray(report.ignored)) {
+      deps.setOutput('ignored', String(readIgnored(report).length));
+    }
     // Empty when no comparison ran, as when fail-on-new is unset.
     const comparison = readComparison(report.comparison);
     for (const [output, value] of [
@@ -255,9 +261,10 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
         deps.setOutput(output, file);
       }
     }
-    await deps.writeSummary(renderSummary(report));
+    const context: SummaryContext = { failOnByAction: !inputs.failOn && gateConfig.failOn !== undefined };
+    await deps.writeSummary(renderSummary(report, undefined, context));
     key ??= report['object-id'];
-    await deps.prComment?.(key, renderSummary(report, key));
+    await deps.prComment?.(key, renderSummary(report, key, context));
     return report;
   } catch (err) {
     // The job summary first: the comment's API calls can take a while, and a job near its own timeout
@@ -328,13 +335,72 @@ export function reportFixNow(report: GateReport): FixNow | undefined {
   );
 }
 
+/** What the summary knows beyond the report. */
+export interface SummaryContext {
+  /** The action passed `fail-on fix-now` itself, as neither the input nor a config file set it. */
+  failOnByAction?: boolean;
+}
+
+/** The config file's name, as the report gives its path; `exein-ci-config.toml` when it gives none. */
+function configName(report: GateReport): string {
+  const file = report.config?.path;
+  return typeof file === 'string' && file ? path.basename(file) : CI_CONFIG_FILE;
+}
+
+/** Where `fail-on` came from, from the report's `sources`; undefined from a CLI that sends none. */
+function failOnSource(report: GateReport, context: SummaryContext): string | undefined {
+  const source = report.sources?.['fail-on'];
+  if (context.failOnByAction) {
+    return "the action's default";
+  }
+  switch (source) {
+    case 'flag':
+      return 'the fail-on input';
+    case 'file':
+      return codeSpan(configName(report));
+    case 'default':
+      return "the CLI's default";
+    default:
+      return undefined;
+  }
+}
+
+/** `s` as the text of a Markdown table cell, on one line, with no pipe or HTML of its own. */
+function cell(s: string): string {
+  return s
+    .replace(/\r?\n/g, ' ')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\|/g, '\\|');
+}
+
+/** The ignored CVEs, folded: a table of each with its reason, expiry and components. */
+function renderIgnored(ignored: IgnoredCve[], file: string): string[] {
+  return [
+    '<details>',
+    `<summary>${ignored.length} ${ignored.length === 1 ? 'CVE' : 'CVEs'} ignored by ${cell(file)}</summary>`,
+    '',
+    '| CVE | Reason | Expires | Components | Rule |',
+    '|---|---|---|---|---|',
+    ...ignored.map(
+      (e) =>
+        `| ${codeSpan(cell(e.id))} | ${cell(e.reason)} | ${cell(e.expires)} | ` +
+        `${e.components.length > 0 ? cell(e.components.join(', ')) : 'all'} | ${cell(e.rule)} |`,
+    ),
+    '',
+    '</details>',
+  ];
+}
+
 /**
  * The job summary: the decision and why, and a table of the counts per severity. With `object`, the comment
  * on the pull request, whose heading names the object, as a workflow may gate several.
  */
-export function renderSummary(report: GateReport, object?: string): string {
+export function renderSummary(report: GateReport, object?: string, context: SummaryContext = {}): string {
   const failOn = report['fail-on'];
   const counts = report['cve-counts'];
+  const ignored = readIgnored(report);
   const lines = [
     `## Exein Analyzer release gate: ${report.passed ? 'passed' : 'failed'}${object ? ` for ${codeSpan(object)}` : ''}`,
     '',
@@ -351,6 +417,23 @@ export function renderSummary(report: GateReport, object?: string): string {
   }
   if (report.failures.length > 0) {
     lines.push(...report.failures.map((f) => `- ${f}`), '');
+  }
+  const source = failOnSource(report, context);
+  if (source) {
+    lines.push(`fail-on \`${failOn}\` from ${source}.`, '');
+  }
+  if (ignored.length > 0) {
+    // The verdict counts after the ignore list; the table below counts every CVE.
+    const before = report['blocking-before-ignores'];
+    const blocking = report.blocking;
+    lines.push(
+      `Blocking: ${typeof blocking === 'number' ? (blocking > 0 ? `**${blocking}**` : '0') : 'unknown'} after the ignore list` +
+        `${typeof before === 'number' ? ` (${before} before)` : ''}; ` +
+        `${ignored.length} ${ignored.length === 1 ? 'CVE' : 'CVEs'} ignored by ${codeSpan(configName(report))}.`,
+      '',
+      ...renderIgnored(ignored, configName(report)),
+      '',
+    );
   }
   const fixNow = reportFixNow(report);
   if (fixNow !== undefined) {
@@ -393,6 +476,9 @@ export function renderSummary(report: GateReport, object?: string): string {
         return `| ${capitalize(s)} | ${t.all} | ${t.reachable} | ${t.unreachable} | ${t.unresolved} | ${cell} |`;
       }),
     );
+    if (ignored.length > 0) {
+      lines.push('', 'The table counts every CVE, before the ignore list.');
+    }
     if (counts.classification === 'not-applicable') {
       lines.push(
         '',
@@ -416,7 +502,12 @@ export function renderComparisonLine(c: ComparisonCounts): string {
   const severities = c.failOnNew
     ? FAIL_ON_SEVERITIES.slice(0, FAIL_ON_SEVERITIES.indexOf(c.failOnNew) + 1).join('/')
     : 'blocking';
-  const blocking = c.blockingNew === undefined ? 'unknown' : c.blockingNew > 0 ? `**${c.blockingNew}**` : '0';
+  const before =
+    c.blockingNewBeforeIgnores !== undefined && c.blockingNewBeforeIgnores !== c.blockingNew
+      ? ` (${c.blockingNewBeforeIgnores} before the ignore list)`
+      : '';
+  const blocking =
+    (c.blockingNew === undefined ? 'unknown' : c.blockingNew > 0 ? `**${c.blockingNew}**` : '0') + before;
   const totals = (['new', 'fixed', 'remaining'] as const)
     .filter((list) => c[list] !== undefined)
     .map((list) => `${c[list]} ${list}`);

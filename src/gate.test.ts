@@ -8,6 +8,7 @@ import type {
   CveTiers,
   FixNow,
   GateReport,
+  IgnoredCve,
   NewScan,
   ScanStatus,
 } from './analyzer.js';
@@ -1464,6 +1465,10 @@ describe('the config file', () => {
         'json',
       ]);
     });
+
+    it('says the action set fail-on', () => {
+      assert.ok(r.summaries[0].includes("fail-on `critical` from the action's default."));
+    });
   });
 
   it('passes the fail-on and timeout inputs over a config file', async () => {
@@ -1505,5 +1510,96 @@ describe('the config file', () => {
       );
       assert.equal(r.calls.length, 0);
     });
+  });
+
+  it('outputs the number of ignored CVEs', async () => {
+    const r = await run(UNSET, { gate: done(report({ ignored: [IGNORED], 'blocking-before-ignores': 1 })) });
+    assert.equal(r.outputs.get('ignored'), '1');
+  });
+
+  it('outputs no ignored count from a CLI that sends no ignore list', async () => {
+    const r = await run(UNSET);
+    assert.equal(r.outputs.has('ignored'), false);
+  });
+
+  it('shows the ignored CVEs in the pull request comment', async () => {
+    const r = await run(UNSET, { gate: done(report({ ignored: [IGNORED], 'blocking-before-ignores': 1 })) });
+    assert.ok(r.comments[0].body.includes('1 CVE ignored by exein-ci-config.toml'));
+  });
+});
+
+const IGNORED: IgnoredCve = {
+  id: 'CVE-2023-4911',
+  reason: 'glibc tunables; no setuid | binaries <b>',
+  expires: '2027-01-31',
+  components: ['glibc'],
+  rule: 'fail-on',
+};
+
+describe('renderSummary with a config file', () => {
+  const withFile = report({
+    'fail-on': 'high',
+    blocking: 0,
+    'blocking-before-ignores': 1,
+    ignored: [IGNORED, { ...IGNORED, id: 'CVE-2024-1', components: [], rule: 'fail-on-new' }],
+    config: { path: '/work/exein-ci-config.toml', sha256: 'ab' },
+    sources: { 'fail-on': 'file', timeout: 'default' },
+  });
+  const md = renderSummary(withFile);
+
+  it('says where fail-on came from', () => {
+    assert.ok(md.includes('fail-on `high` from `exein-ci-config.toml`.'));
+  });
+
+  it('gives the blocking count after the ignore list, and before', () => {
+    assert.ok(
+      md.includes('Blocking: 0 after the ignore list (1 before); 2 CVEs ignored by `exein-ci-config.toml`.'),
+    );
+  });
+
+  it('lists the ignored CVEs, folded, with their reasons escaped', () => {
+    assert.ok(md.includes('<details>\n<summary>2 CVEs ignored by exein-ci-config.toml</summary>'));
+    assert.ok(
+      md.includes(
+        '| `CVE-2023-4911` | glibc tunables; no setuid \\| binaries &lt;b&gt; | 2027-01-31 | glibc | fail-on |',
+      ),
+    );
+    assert.ok(
+      md.includes(
+        '| `CVE-2024-1` | glibc tunables; no setuid \\| binaries &lt;b&gt; | 2027-01-31 | all | fail-on-new |',
+      ),
+    );
+  });
+
+  it('keeps the raw table, and says it counts before the ignore list', () => {
+    assert.ok(md.includes('| High | 1 | 1 | 0 | 0 | **1** |'));
+    assert.ok(md.includes('The table counts every CVE, before the ignore list.'));
+  });
+
+  it('names the flag and the default as sources', () => {
+    assert.ok(renderSummary(report({ sources: { 'fail-on': 'flag' } })).includes('from the fail-on input.'));
+    assert.ok(
+      renderSummary(report({ sources: { 'fail-on': 'default' } })).includes("from the CLI's default."),
+    );
+  });
+
+  it('shows no ignore list, source or note from an older CLI', () => {
+    const old = renderSummary(report());
+    assert.ok(!old.includes('ignore'));
+    assert.ok(!old.includes(' from '));
+  });
+
+  it('shows no ignore list when nothing was ignored', () => {
+    const none = renderSummary(
+      report({ ignored: [], 'blocking-before-ignores': 0, sources: { 'fail-on': 'file' } }),
+    );
+    assert.ok(!none.includes('ignore'));
+  });
+
+  it('gives the new blocking count before the ignore list when it differs', () => {
+    assert.equal(
+      renderComparisonLine({ baseScan: 'b', blockingNew: 0, blockingNewBeforeIgnores: 2, failOnNew: 'high' }),
+      'New critical/high: 0 (2 before the ignore list) against base scan `b`.',
+    );
   });
 });

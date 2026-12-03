@@ -94,6 +94,8 @@ export interface ComparisonReport {
   'fail-on-new'?: Severity | null;
   /** Why the scans were not compared, such as a scan that did not succeed; the counts are then null. */
   'not-compared-reason'?: string | null;
+  /** `blocking-new` before the config file's ignore list (CLI v1.2.0); equal to it when nothing was ignored. */
+  'blocking-new-before-ignores'?: number | null;
 }
 
 /** The comparison of a report, read leniently: each count that is not a number is left out. */
@@ -103,6 +105,7 @@ export interface ComparisonCounts {
   fixed?: number;
   remaining?: number;
   blockingNew?: number;
+  blockingNewBeforeIgnores?: number;
   failOnNew?: Severity;
   notComparedReason?: string;
 }
@@ -134,6 +137,9 @@ export function readComparison(body: unknown): ComparisonCounts | undefined {
   if (typeof c['blocking-new'] === 'number') {
     counts.blockingNew = c['blocking-new'];
   }
+  if (typeof c['blocking-new-before-ignores'] === 'number') {
+    counts.blockingNewBeforeIgnores = c['blocking-new-before-ignores'];
+  }
   const failOnNew = c['fail-on-new'];
   if (FAIL_ON_SEVERITIES.includes(failOnNew as Severity)) {
     counts.failOnNew = failOnNew as Severity;
@@ -163,6 +169,24 @@ export interface ScanStatus {
   finished: boolean;
 }
 
+/** A CVE the config file's ignore list cleared, which would have blocked otherwise (CLI v1.2.0). */
+export interface IgnoredCve {
+  id: string;
+  reason: string;
+  /** The date the entry stops applying, `YYYY-MM-DD`. */
+  expires: string;
+  /** The components it clears the CVE in; empty for every component. */
+  components: string[];
+  /** The rule it cleared the CVE of. */
+  rule: 'fail-on' | 'fail-on-new' | string;
+}
+
+/** Where each value of the gate came from (CLI v1.2.0): a flag, the config file, or the CLI's default. */
+export interface GateSources {
+  'fail-on'?: 'flag' | 'file' | 'default' | string;
+  [value: string]: string | undefined;
+}
+
 /** What `analyzer scan gate --format json` prints when it decided, on exit 0 and 1. */
 export interface GateReport {
   'scan-id': string;
@@ -187,6 +211,30 @@ export interface GateReport {
   warnings: string[];
   /** The comparison with the base scan, with `--fail-on-new` and `--base-scan` (CLI v1.2.0); absent otherwise. */
   comparison?: ComparisonReport | null;
+  /** `blocking` before the config file's ignore list (CLI v1.2.0). Absent from an older CLI. */
+  'blocking-before-ignores'?: number | null;
+  /** The CVEs the config file's ignore list cleared (CLI v1.2.0). Absent from an older CLI. */
+  ignored?: IgnoredCve[];
+  /** The config file the gate read, or null when it read none (CLI v1.2.0). */
+  config?: { path: string; sha256: string } | null;
+  /** Where each value came from (CLI v1.2.0). */
+  sources?: GateSources | null;
+}
+
+/** The report's ignored CVEs, read leniently: none from an older CLI, and only entries with an id. */
+export function readIgnored(report: GateReport): IgnoredCve[] {
+  if (!Array.isArray(report.ignored)) {
+    return [];
+  }
+  return report.ignored
+    .filter((e): e is IgnoredCve => !!e && typeof e === 'object' && typeof e.id === 'string')
+    .map((e) => ({
+      id: e.id,
+      reason: typeof e.reason === 'string' ? e.reason : '',
+      expires: typeof e.expires === 'string' ? e.expires : '',
+      components: Array.isArray(e.components) ? e.components.filter((c) => typeof c === 'string') : [],
+      rule: typeof e.rule === 'string' ? e.rule : '',
+    }));
 }
 
 /** How the action connects the CLI: by environment, so the key stays out of the process list. */

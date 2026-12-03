@@ -120,6 +120,8 @@ outputs:
     description: 'Gate: number of reachable + unresolved CVEs at fail-on or above, or of fix-now CVEs with fail-on fix-now; empty when the scan has no counts, or with fail-on fix-now when the server sends no fix-now count'
   fix-now:
     description: 'Gate: number of fix-now CVEs (reachable and dangerous: in CISA KEV or above the EPSS threshold), at any fail-on; empty when the server sends no fix-now count'
+  ignored:
+    description: 'Gate: number of CVEs the ignore list of exein-ci-config.toml cleared, which would have blocked otherwise; blocking counts after it. Empty from a CLI that sends no ignore list'
   new:
     description: 'Gate with fail-on-new: number of CVEs in the scan and not in base-scan, at any severity. Empty when no comparison ran'
   fixed:
