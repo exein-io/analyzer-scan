@@ -85,7 +85,8 @@ export function commentBody(key: string, body: string, footer?: string): string 
     return head + body + tail;
   }
   const kept = body.slice(0, end);
-  const open = (kept.match(/<details>/g) ?? []).length > (kept.match(/<\/details>/g) ?? []).length;
+  // Only the tags on a line of their own, as the summary writes them: an object key or a CVE id may hold the text.
+  const open = (kept.match(/^<details>$/gm) ?? []).length > (kept.match(/^<\/details>$/gm) ?? []).length;
   return head + kept + (open ? close : '') + cut + tail;
 }
 

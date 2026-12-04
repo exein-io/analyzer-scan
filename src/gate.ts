@@ -390,15 +390,14 @@ function failOnSource(report: GateReport, context: SummaryContext): string | und
   }
 }
 
+/** `s` as HTML text on one line: inside an HTML block, such as `<summary>`, Markdown escapes show as written. */
+function htmlText(s: string): string {
+  return s.replace(/\r?\n/g, ' ').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 /** `s` as the text of a Markdown table cell, on one line, with no pipe or HTML of its own. */
 function cell(s: string): string {
-  return s
-    .replace(/\r?\n/g, ' ')
-    .replace(/\\/g, '\\\\')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/\|/g, '\\|');
+  return htmlText(s.replace(/\\/g, '\\\\')).replace(/\|/g, '\\|');
 }
 
 /** How many CVEs the ignore list cleared: a CVE cleared of both fail-on and fail-on-new has an entry for each. */
@@ -411,15 +410,14 @@ function renderIgnored(ignored: IgnoredCve[], file: string): string[] {
   const count = ignoredCount(ignored);
   return [
     '<details>',
-    `<summary>${count} ${count === 1 ? 'CVE' : 'CVEs'} ignored by ${cell(file)}</summary>`,
+    `<summary>${count} ${count === 1 ? 'CVE' : 'CVEs'} ignored by ${htmlText(file)}</summary>`,
     '',
     '| CVE | Reason | Expires | Components | Rule |',
     '|---|---|---|---|---|',
     ...ignored.map(
       (e) =>
-        // In a code span an entity shows as written, so only the line breaks, backslashes and pipes are escaped:
-        // a backslash left alone would escape the pipe's own backslash and split the cell.
-        `| ${codeSpan(e.id.replace(/\r?\n/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|'))} | ${cell(e.reason)} | ${cell(e.expires)} | ` +
+        // <code>, not a code span: a code span shows a backslash escape as written, so `\\` would show doubled.
+        `| <code>${cell(e.id)}</code> | ${cell(e.reason)} | ${cell(e.expires)} | ` +
         `${e.components.length > 0 ? cell(e.components.join(', ')) : 'all'} | ${cell(e.rule)} |`,
     ),
     '',
@@ -464,8 +462,6 @@ export function renderSummary(report: GateReport, object?: string, context: Summ
       `Blocking: ${typeof blocking === 'number' ? (blocking > 0 ? `**${blocking}**` : '0') : 'unknown'} after the ignore list` +
         `${typeof before === 'number' ? ` (${before} before)` : ''}; ` +
         `${ignoredCount(ignored)} ${ignoredCount(ignored) === 1 ? 'CVE' : 'CVEs'} ignored by ${codeSpan(configName(report))}.`,
-      '',
-      ...renderIgnored(ignored, configName(report)),
       '',
     );
   }
@@ -524,6 +520,10 @@ export function renderSummary(report: GateReport, object?: string, context: Summ
     // The CLI's warnings name the missing report and why.
     const why = report.warnings.length > 0 ? report.warnings.join('; ') : 'The PDF report is missing';
     lines.push('', `${why}. The gate does not need it.`);
+  }
+  if (ignored.length > 0) {
+    // Last, so a comment cut in a long list still has the counts, the fix-now line and the scan above it.
+    lines.push('', ...renderIgnored(ignored, configName(report)));
   }
   return lines.join('\n') + '\n';
 }

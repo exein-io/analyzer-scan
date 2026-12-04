@@ -133,6 +133,12 @@ describe('commentBody', () => {
     );
   });
 
+  it('counts only the tags on a line of their own, not one in an object key', () => {
+    const long = '## gate for `<details>`\n\n' + 'x'.repeat(MAX_COMMENT_LENGTH);
+    const body = commentBody('gw', long, 'footer');
+    assert.equal(body.match(/<\/details>/g), null);
+  });
+
   it('adds no close tag when the cut falls after the folded list', () => {
     const long = '<details>\n\n| x |\n\n</details>\n' + 'x'.repeat(MAX_COMMENT_LENGTH);
     const body = commentBody('gw', long, 'footer');

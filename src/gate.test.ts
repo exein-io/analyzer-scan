@@ -1625,12 +1625,12 @@ describe('renderSummary with a config file', () => {
     assert.ok(md.includes('<details>\n<summary>2 CVEs ignored by exein-ci-config.toml</summary>'));
     assert.ok(
       md.includes(
-        '| `CVE-2023-4911` | glibc tunables; no setuid \\| binaries &lt;b&gt; | 2027-01-31 | glibc | fail-on |',
+        '| <code>CVE-2023-4911</code> | glibc tunables; no setuid \\| binaries &lt;b&gt; | 2027-01-31 | glibc | fail-on |',
       ),
     );
     assert.ok(
       md.includes(
-        '| `CVE-2024-1` | glibc tunables; no setuid \\| binaries &lt;b&gt; | 2027-01-31 | all | fail-on-new |',
+        '| <code>CVE-2024-1</code> | glibc tunables; no setuid \\| binaries &lt;b&gt; | 2027-01-31 | all | fail-on-new |',
       ),
     );
   });
@@ -1642,11 +1642,21 @@ describe('renderSummary with a config file', () => {
         blocking: 0,
         'blocking-before-ignores': 1,
         ignored: [{ ...IGNORED, id: 'CVE-1\\|x', reason: 'a\\|b' }],
-        config: { path: '/work/exein-ci-config.toml', sha256: 'ab' },
+        config: { path: '/work/exein\\ci|config.toml', sha256: 'ab' },
         sources: { 'fail-on': 'file' },
       }),
     );
-    assert.ok(slashed.includes('| `CVE-1\\\\\\|x` | a\\\\\\|b | 2027-01-31 | glibc | fail-on |'), slashed);
+    assert.ok(
+      slashed.includes('| <code>CVE-1\\\\\\|x</code> | a\\\\\\|b | 2027-01-31 | glibc | fail-on |'),
+      slashed,
+    );
+    // The summary line is HTML, where a Markdown escape shows as written.
+    assert.ok(slashed.includes('<summary>1 CVE ignored by exein\\ci|config.toml</summary>'), slashed);
+  });
+
+  it('puts the folded list last, so a cut comment keeps the counts above it', () => {
+    assert.ok(md.trimEnd().endsWith('</details>'), md);
+    assert.ok(md.indexOf('| High | 1 | 1 | 0 | 0 | **1** |') < md.indexOf('<details>'));
   });
 
   it('keeps the raw table, and says it counts before the ignore list', () => {
