@@ -195,7 +195,7 @@ timeout = "3h"           # input timeout; 1h by default
 find-timeout = "2m"      # input find-timeout
 
 [gate.cve]
-fail-on = "fix-now"      # input fail-on: fix-now, critical, high, medium, low or none. fix-now in a file
+fail-on = "critical"     # input fail-on: fix-now (the default), critical, high, medium, low or none. The ignore list applies only with a severity
 fail-on-new = "high"     # input fail-on-new; needs base-scan, without one it is skipped with a warning
 new-against = "flag"     # only "flag" in v1: the base scan comes from base-scan
 
@@ -217,6 +217,8 @@ A gate that runs out of time fails the step with no decision (the CLI's exit 2) 
 The CLI finds `exein-ci-config.toml` in the workspace. To use another path, set the `config` input, which the action passes as `--config`; the step fails when that file does not exist. The CLI also reads the path in `ANALYZER_CI_CONFIG`. The file is strict: `version` is required, an unknown key, a missing `reason` or `expires`, or an API key or URL in the file stops the gate before the upload with no result, naming the file, line and column. `[gate.malware]`, `[gate.crypto]`, `[gate.hardening]`, `[gate.password-hash]`, `[gate.capabilities]`, `[gate.licenses]` and `[gate.secrets]` are reserved and refused by CLI 1.x. Credentials stay in `api-key` and the `ANALYZER_API_KEY` secret.
 
 An ignore entry is an accepted risk until a date, for the gate only: the CVE stays in the scan, the SBOM and the VEX, and the job summary, the pull request comment and the JSON report list it as ignored, with its reason and expiry. The `blocking` output counts after the ignore list, and the `ignored` output gives how many CVEs it cleared. The counts table stays raw. For a CVE that does not affect the image, send it as `not_affected` in the [build's VEX](#send-the-builds-vex) (`build-vex`) instead: that changes the scan, and so every gate and report of it.
+
+The ignore list is not applied under `fail-on: fix-now`, the action's default: the server counts fix-now with today's KEV and EPSS and names no CVE, so an entry could clear one the server no longer counts. The gate warns instead. Set a severity `fail-on` (input or file) to use the ignore list; entries also apply to `fail-on-new`.
 
 The CLI reads no organisation policy from Exein yet, so this file is the whole policy: `fail-on = "none"` and the ignore list loosen the gate as well. Once the CLI reads an organisation policy, that policy will be the floor, and this file will only make the gate stricter.
 
