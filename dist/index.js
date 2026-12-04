@@ -32851,7 +32851,8 @@ function htmlText(s) {
 }
 /** `s` as the text of a Markdown table cell, on one line, with no pipe or HTML of its own. */
 function cell(s) {
-    return htmlText(s.replace(/\\/g, '\\\\')).replace(/\|/g, '\\|');
+    // Backslashes before pipes, in one chain: htmlText adds no backslash, and CodeQL sees the escape order.
+    return htmlText(s).replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
 }
 /** How many CVEs the ignore list cleared: a CVE cleared of both fail-on and fail-on-new has an entry for each. */
 function ignoredCount(ignored) {
