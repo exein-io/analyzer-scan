@@ -218,7 +218,7 @@ The CLI finds `exein-ci-config.toml` in the workspace. To use another path, set 
 
 An ignore entry is an accepted risk until a date, for the gate only: the CVE stays in the scan, the SBOM and the VEX, and the job summary, the pull request comment and the JSON report list it as ignored, with its reason and expiry. The `blocking` output counts after the ignore list, and the `ignored` output gives how many CVEs it cleared. The counts table stays raw. For a CVE that does not affect the image, send it as `not_affected` in the [build's VEX](#send-the-builds-vex) (`build-vex`) instead: that changes the scan, and so every gate and report of it.
 
-When your organisation sets a gate policy in Exein, it is the floor: this file can only make the gate stricter, never looser.
+The CLI reads no organisation policy from Exein yet, so this file is the whole policy: `fail-on = "none"` and the ignore list loosen the gate as well. Once the CLI reads an organisation policy, that policy will be the floor, and this file will only make the gate stricter.
 
 The job summary says where `fail-on` came from: the input, the file, or the default.
 

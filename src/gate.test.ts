@@ -1635,6 +1635,20 @@ describe('renderSummary with a config file', () => {
     );
   });
 
+  it('escapes a backslash before a pipe, so the cell does not split', () => {
+    const slashed = renderSummary(
+      report({
+        'fail-on': 'high',
+        blocking: 0,
+        'blocking-before-ignores': 1,
+        ignored: [{ ...IGNORED, id: 'CVE-1\\|x', reason: 'a\\|b' }],
+        config: { path: '/work/exein-ci-config.toml', sha256: 'ab' },
+        sources: { 'fail-on': 'file' },
+      }),
+    );
+    assert.ok(slashed.includes('| `CVE-1\\\\\\|x` | a\\\\\\|b | 2027-01-31 | glibc | fail-on |'), slashed);
+  });
+
   it('keeps the raw table, and says it counts before the ignore list', () => {
     assert.ok(md.includes('| High | 1 | 1 | 0 | 0 | **1** |'));
     assert.ok(md.includes('The table counts every CVE, before the ignore list.'));

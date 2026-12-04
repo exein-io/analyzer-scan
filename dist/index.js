@@ -32848,6 +32848,7 @@ function failOnSource(report, context) {
 function cell(s) {
     return s
         .replace(/\r?\n/g, ' ')
+        .replace(/\\/g, '\\\\')
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
@@ -32867,8 +32868,9 @@ function renderIgnored(ignored, file) {
         '| CVE | Reason | Expires | Components | Rule |',
         '|---|---|---|---|---|',
         ...ignored.map((e) => 
-        // In a code span an entity shows as written, so only the line breaks and pipes are escaped.
-        `| ${codeSpan(e.id.replace(/\r?\n/g, ' ').replace(/\|/g, '\\|'))} | ${cell(e.reason)} | ${cell(e.expires)} | ` +
+        // In a code span an entity shows as written, so only the line breaks, backslashes and pipes are escaped:
+        // a backslash left alone would escape the pipe's own backslash and split the cell.
+        `| ${codeSpan(e.id.replace(/\r?\n/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|'))} | ${cell(e.reason)} | ${cell(e.expires)} | ` +
             `${e.components.length > 0 ? cell(e.components.join(', ')) : 'all'} | ${cell(e.rule)} |`),
         '',
         '</details>',
