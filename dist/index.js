@@ -31853,7 +31853,10 @@ function parseFindTimeout(value) {
  * the commit, that another job uploaded.
  */
 function parseLatest(getInput, defaults) {
-    for (const name of ['object-id', 'object-name', 'build-vex', 'digest']) {
+    if (getInput('object-id')) {
+        throw new Error('Set object-id or object-key, not both');
+    }
+    for (const name of ['object-name', 'build-vex', 'digest']) {
         if (getInput(name)) {
             throw new Error(`${name} goes with the upload of an image. Without file-path and scan-type, the gate gates the latest scan of object-key, and uploads nothing`);
         }
@@ -32409,13 +32412,19 @@ function commentBody(key, body, footer) {
     const tail = footer ? `\n${footer}\n` : '';
     const room = MAX_COMMENT_LENGTH - head.length - tail.length;
     const cut = '\n\n(cut to fit a comment: the job summary has it all)\n';
-    let end = room - cut.length;
+    // A cut inside the folded list of ignored CVEs closes it, or the notice and the footer would fold away too.
+    const close = '\n\n</details>\n';
+    let end = room - cut.length - close.length;
     // Never between the two halves of a surrogate pair, which would leave a lone surrogate in the comment.
     if (/[\uD800-\uDBFF]/.test(body.charAt(end - 1))) {
         end--;
     }
-    const text = body.length > room ? body.slice(0, end) + cut : body;
-    return head + text + tail;
+    if (body.length <= room) {
+        return head + body + tail;
+    }
+    const kept = body.slice(0, end);
+    const open = (kept.match(/<details>/g) ?? []).length > (kept.match(/<\/details>/g) ?? []).length;
+    return head + kept + (open ? close : '') + cut + tail;
 }
 /**
  * Updates the comment that carries the marker of `key`, or makes it. With `sha`, the commit the run gated,
@@ -32622,12 +32631,6 @@ async function runMode(inputs, deps) {
     }
 }
 /**
- * The config file and `fail-on` of the gate. A `config` input that names no file throws. With no `fail-on` input
- * and no config file (the input, `ANALYZER_CI_CONFIG`, or `exein-ci-config.toml` in the workspace), the action
- * passes `fail-on fix-now` itself, its default since v3, over the bare CLI's `critical`. Otherwise it leaves
- * `fail-on` unset, so the CLI reads it from the file, or the input wins over the file.
- */
-/**
  * Whether a `cli-version` such as `v1.1.0` is older than v1.2.0, the first CLI that reads `exein-ci-config.toml`.
  * A version it can't parse counts as recent enough: the CLI refuses what it doesn't know.
  */
@@ -32638,6 +32641,12 @@ function readsNoConfigFile(cliVersion) {
     const [major, minor] = [Number(m[1]), Number(m[2])];
     return major < 1 || (major === 1 && minor < 2);
 }
+/**
+ * The config file and `fail-on` of the gate. A `config` input that names no file throws. With no `fail-on` input
+ * and no config file (the input, `ANALYZER_CI_CONFIG`, or `exein-ci-config.toml` in the workspace), the action
+ * passes `fail-on fix-now` itself, its default since v3, over the bare CLI's `critical`. Otherwise it leaves
+ * `fail-on` unset, so the CLI reads it from the file, or the input wins over the file.
+ */
 function resolveGateConfig(inputs, deps) {
     const resolved = {};
     if (inputs.config) {

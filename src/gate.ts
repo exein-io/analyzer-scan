@@ -149,12 +149,6 @@ export interface GateConfig {
 }
 
 /**
- * The config file and `fail-on` of the gate. A `config` input that names no file throws. With no `fail-on` input
- * and no config file (the input, `ANALYZER_CI_CONFIG`, or `exein-ci-config.toml` in the workspace), the action
- * passes `fail-on fix-now` itself, its default since v3, over the bare CLI's `critical`. Otherwise it leaves
- * `fail-on` unset, so the CLI reads it from the file, or the input wins over the file.
- */
-/**
  * Whether a `cli-version` such as `v1.1.0` is older than v1.2.0, the first CLI that reads `exein-ci-config.toml`.
  * A version it can't parse counts as recent enough: the CLI refuses what it doesn't know.
  */
@@ -165,6 +159,12 @@ export function readsNoConfigFile(cliVersion: string): boolean {
   return major < 1 || (major === 1 && minor < 2);
 }
 
+/**
+ * The config file and `fail-on` of the gate. A `config` input that names no file throws. With no `fail-on` input
+ * and no config file (the input, `ANALYZER_CI_CONFIG`, or `exein-ci-config.toml` in the workspace), the action
+ * passes `fail-on fix-now` itself, its default since v3, over the bare CLI's `critical`. Otherwise it leaves
+ * `fail-on` unset, so the CLI reads it from the file, or the input wins over the file.
+ */
 export function resolveGateConfig(
   inputs: Pick<GateInputs, 'config' | 'failOn' | 'cliVersion'>,
   deps: Pick<Deps, 'workdir' | 'fileExists' | 'configEnv'>,

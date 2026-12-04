@@ -406,6 +406,13 @@ describe('parseInputs', () => {
       });
     }
 
+    it('refuses object-id with object-key, as an upload does', () => {
+      assert.throws(
+        () => parseInputs(inputs({ ...BY_KEY, 'object-id': 'o' })),
+        /^Error: Set object-id or object-key, not both$/,
+      );
+    });
+
     it('still needs both file-path and scan-type for an upload', () => {
       assert.throws(
         () => parseInputs(inputs({ ...BY_KEY, 'file-path': 'image.tar' })),

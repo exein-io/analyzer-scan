@@ -190,7 +190,10 @@ export function parseFindTimeout(value: string): number {
  * the commit, that another job uploaded.
  */
 function parseLatest(getInput: GetInput, defaults: EventDefaults): LatestOfObject {
-  for (const name of ['object-id', 'object-name', 'build-vex', 'digest']) {
+  if (getInput('object-id')) {
+    throw new Error('Set object-id or object-key, not both');
+  }
+  for (const name of ['object-name', 'build-vex', 'digest']) {
     if (getInput(name)) {
       throw new Error(
         `${name} goes with the upload of an image. Without file-path and scan-type, the gate gates the latest scan of object-key, and uploads nothing`,

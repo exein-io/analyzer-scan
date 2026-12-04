@@ -116,11 +116,27 @@ describe('commentBody', () => {
   it('does not cut a body between the halves of a surrogate pair', () => {
     const head = commentMarker('gw').length + 1;
     const cut = '\n\n(cut to fit a comment: the job summary has it all)\n';
+    const close = '\n\n</details>\n';
     // The cut falls right after the high surrogate of the first emoji at the end of the room.
-    const end = MAX_COMMENT_LENGTH - head - cut.length;
+    const end = MAX_COMMENT_LENGTH - head - cut.length - close.length;
     const body = commentBody('gw', 'x'.repeat(end - 1) + '\u{1F600}'.repeat(10));
     assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(body));
     assert.ok(body.length <= MAX_COMMENT_LENGTH);
+  });
+
+  it('closes a folded list the cut falls in, so the notice and the footer stay visible', () => {
+    const long = '<details>\n<summary>ignored</summary>\n\n' + '| x |\n'.repeat(MAX_COMMENT_LENGTH);
+    const body = commentBody('gw', long, 'footer');
+    assert.ok(body.length <= MAX_COMMENT_LENGTH);
+    assert.ok(
+      body.endsWith('\n\n</details>\n\n\n(cut to fit a comment: the job summary has it all)\n\nfooter\n'),
+    );
+  });
+
+  it('adds no close tag when the cut falls after the folded list', () => {
+    const long = '<details>\n\n| x |\n\n</details>\n' + 'x'.repeat(MAX_COMMENT_LENGTH);
+    const body = commentBody('gw', long, 'footer');
+    assert.equal(body.match(/<\/details>/g)?.length, 1);
   });
 });
 

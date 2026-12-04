@@ -74,13 +74,19 @@ export function commentBody(key: string, body: string, footer?: string): string 
   const tail = footer ? `\n${footer}\n` : '';
   const room = MAX_COMMENT_LENGTH - head.length - tail.length;
   const cut = '\n\n(cut to fit a comment: the job summary has it all)\n';
-  let end = room - cut.length;
+  // A cut inside the folded list of ignored CVEs closes it, or the notice and the footer would fold away too.
+  const close = '\n\n</details>\n';
+  let end = room - cut.length - close.length;
   // Never between the two halves of a surrogate pair, which would leave a lone surrogate in the comment.
   if (/[\uD800-\uDBFF]/.test(body.charAt(end - 1))) {
     end--;
   }
-  const text = body.length > room ? body.slice(0, end) + cut : body;
-  return head + text + tail;
+  if (body.length <= room) {
+    return head + body + tail;
+  }
+  const kept = body.slice(0, end);
+  const open = (kept.match(/<details>/g) ?? []).length > (kept.match(/<\/details>/g) ?? []).length;
+  return head + kept + (open ? close : '') + cut + tail;
 }
 
 /**
