@@ -1,8 +1,25 @@
 import assert from 'node:assert/strict';
 import * as path from 'path';
 import { before, describe, it } from 'node:test';
-import type { CliCall, CliRunner, CveCounts, CveTiers, GateReport, NewScan, ScanStatus } from './analyzer.js';
-import { renderErrorSummary, renderStatusSummary, renderSummary, runMode, type Deps } from './gate.js';
+import type {
+  CliCall,
+  CliRunner,
+  CveCounts,
+  CveTiers,
+  FixNow,
+  GateReport,
+  IgnoredCve,
+  NewScan,
+  ScanStatus,
+} from './analyzer.js';
+import {
+  renderComparisonLine,
+  renderErrorSummary,
+  renderStatusSummary,
+  renderSummary,
+  runMode,
+  type Deps,
+} from './gate.js';
 import type { GateInputs, Inputs, ScanInputs, StatusInputs, Upload } from './inputs.js';
 
 const OBJECT_ID = '11111111-1111-4111-8111-111111111111';
@@ -84,7 +101,7 @@ const noResult = (error: string): Reply => ({ code: 2, json: { error } });
 const CONNECTION = {
   apiKey: 'test-key',
   apiUrl: 'https://analyzer.example.com/api/',
-  cliVersion: 'v1.0.0',
+  cliVersion: 'v1.2.0',
 };
 
 const BY_KEY: Upload = {
@@ -130,6 +147,10 @@ interface Run {
   warnings: string[];
   /** The messages the step failed with. */
   failed: string[];
+  /** The comments on the pull request, by object. */
+  comments: { key: string; body: string }[];
+  /** The summaries and comments, in the order they were written. */
+  writes: ('summary' | 'comment')[];
   result?: GateReport | NewScan | ScanStatus;
   error?: Error;
 }
@@ -138,6 +159,7 @@ interface Run {
 async function run(
   inputs: Inputs,
   replies: { new?: Reply; gate?: Reply; status?: Reply } = {},
+  workspace: { files?: string[]; configEnv?: string } = {},
 ): Promise<Run> {
   let clock = 0;
   const r: Run = {
@@ -148,6 +170,8 @@ async function run(
     infos: [],
     warnings: [],
     failed: [],
+    comments: [],
+    writes: [],
   };
   const cli: CliRunner = async (call) => {
     r.calls.push(call);
@@ -165,10 +189,19 @@ async function run(
     cli,
     log: { info: (m) => r.infos.push(m), warning: (m) => r.warnings.push(m) },
     setOutput: (name, value) => r.outputs.set(name, value),
-    writeSummary: async (md) => void r.summaries.push(md),
-    outDir: OUT_DIR,
+    writeSummary: async (md) => {
+      r.summaries.push(md);
+      r.writes.push('summary');
+    },
+    workdir: OUT_DIR,
+    fileExists: (file) => (workspace.files ?? []).includes(file),
+    ...(workspace.configEnv ? { configEnv: workspace.configEnv } : {}),
     now: () => clock,
     setFailed: (message) => r.failed.push(message),
+    prComment: async (key, body) => {
+      r.comments.push({ key, body });
+      r.writes.push('comment');
+    },
   };
   try {
     r.result = await runMode(inputs, deps);
@@ -237,7 +270,7 @@ describe('gate: true', () => {
     });
 
     it('gates the scan at fail-on, in whole seconds, into the working directory', () => {
-      assert.deepEqual(r.calls[1].args, [...GATE_ARGS, '--out-dir', OUT_DIR, '--format', 'json']);
+      assert.deepEqual(r.calls[1].args, [...GATE_ARGS, '--format', 'json']);
     });
 
     it('passes the same environment to the gate', () => {
@@ -295,6 +328,38 @@ describe('gate: true', () => {
         '--format',
         'json',
       ]);
+    });
+  });
+
+  describe('the version of the scan', () => {
+    it('passes label, commit and digest to scan new as flags', async () => {
+      const r = await run(
+        gate({ target: { ...BY_ID, label: 'v1.2.0', commit: 'abc123', digest: 'sha256:00' } }),
+      );
+      assert.deepEqual(r.calls[0].args.slice(-8), [
+        '--label',
+        'v1.2.0',
+        '--commit',
+        'abc123',
+        '--digest',
+        'sha256:00',
+        '--format',
+        'json',
+      ]);
+      assert.equal(r.calls[0].env.GITHUB_SHA, undefined);
+    });
+
+    it("passes the pull request's head as GITHUB_SHA to scan new only, with no flag", async () => {
+      const r = await run(gate({ target: { ...BY_ID, defaultCommit: 'head123' } }));
+      assert.equal(r.calls[0].env.GITHUB_SHA, 'head123');
+      assert.ok(!r.calls[0].args.includes('--commit'));
+      assert.equal(r.calls[1].env.GITHUB_SHA, undefined);
+    });
+
+    it('does the same for gate: false', async () => {
+      const r = await run(scan({ upload: { ...BY_ID, label: 'main', defaultCommit: 'head123' } }));
+      assert.equal(r.calls[0].env.GITHUB_SHA, 'head123');
+      assert.deepEqual(r.calls[0].args.slice(-4), ['--label', 'main', '--format', 'json']);
     });
   });
 
@@ -372,6 +437,238 @@ describe('gate: true', () => {
 
     it('fails the step, naming the scan when the report lists no failure', () => {
       assert.deepEqual(r.failed, [`The gate failed for scan ${SCAN_ID}`]);
+    });
+  });
+
+  describe('fail-on fix-now', () => {
+    const fixNow = { total: 2, critical: 0, high: 2, medium: 0, low: 0, unknown: 0 };
+    const failure = '2 CVEs are fix-now in scan ' + SCAN_ID;
+
+    it('passes fix-now to the CLI as it is', async () => {
+      const r = await run(gate({ failOn: 'fix-now' }), {
+        gate: done(report({ 'fail-on': 'fix-now', 'fix-now': 0 })),
+      });
+      assert.deepEqual(r.calls[1].args.slice(0, 6), [
+        'scan',
+        'gate',
+        '--scan',
+        SCAN_ID,
+        '--fail-on',
+        'fix-now',
+      ]);
+      assert.deepEqual(r.failed, []);
+    });
+
+    it('fails the step on exit 1, with the fix-now count in the summary and the comment', async () => {
+      const r = await run(gate({ failOn: 'fix-now' }), {
+        gate: gateFailed(
+          report({
+            'fail-on': 'fix-now',
+            passed: false,
+            blocking: 2,
+            'fix-now': 2,
+            'cve-counts': counts({ high: tiers({ all: 2, reachable: 2 }), 'fix-now': fixNow }),
+            failures: [failure],
+          }),
+        ),
+      });
+      assert.deepEqual(r.failed, [failure]);
+      assert.equal(r.outputs.get('blocking'), '2');
+      assert.equal(r.outputs.get('fix-now'), '2');
+      for (const md of [r.summaries[0], r.comments[0].body]) {
+        assert.ok(md.includes('Fix now: **2** CVEs are reachable and dangerous'));
+        assert.ok(md.includes(': 2 high.'));
+        assert.ok(md.includes('| High | 2 | 2 | 0 | 0 | not gated |'));
+      }
+    });
+
+    it('reports exit 2 from a CLI or server without fix-now as no result, not a failed gate', async () => {
+      const error = 'the server sends no fix-now count, so --fail-on fix-now cannot decide';
+      const r = await run(gate({ failOn: 'fix-now' }), { gate: noResult(error) });
+      assert.equal(r.error?.message, error);
+      assert.equal(r.outputs.get('scan-status'), undefined);
+      assert.equal(r.outputs.get('scan-id'), SCAN_ID);
+      assert.deepEqual(r.summaries, [renderErrorSummary(error, SCAN_URL)]);
+    });
+  });
+
+  describe('the fix-now output', () => {
+    it('is the fix-now total of the counts, at any fail-on', async () => {
+      const r = await run(gate(), {
+        gate: done(report({ 'cve-counts': counts({ 'fix-now': { total: 3, high: 3 } }) })),
+      });
+      assert.equal(r.outputs.get('fix-now'), '3');
+    });
+
+    it('reads the snake-case fix_now too', async () => {
+      const r = await run(gate(), { gate: done(report({ 'cve-counts': counts({ fix_now: 0 }) })) });
+      assert.equal(r.outputs.get('fix-now'), '0');
+    });
+
+    it("falls back to the gate's top-level fix-now", async () => {
+      const r = await run(gate(), { gate: done(report({ 'fix-now': 4 })) });
+      assert.equal(r.outputs.get('fix-now'), '4');
+    });
+
+    it('is not set when the server sends no fix-now count', async () => {
+      const r = await run(gate(), {
+        gate: done(report({ 'fix-now': null, 'cve-counts': counts({ 'fix-now': null }) })),
+      });
+      assert.equal(r.outputs.has('fix-now'), false);
+    });
+  });
+
+  describe('the latest scan of an object key, without an upload', () => {
+    const target = { objectKey: 'gateway-firmware', commit: 'abc', label: 'v1', findTimeoutSeconds: 300 };
+
+    it('runs scan gate only, by object key, with commit, label and find-timeout', async () => {
+      const r = await run(gate({ target }));
+      assert.deepEqual(commands(r), ['scan gate']);
+      assert.deepEqual(r.calls[0].args.slice(0, 10), [
+        'scan',
+        'gate',
+        '--object-key',
+        'gateway-firmware',
+        '--commit',
+        'abc',
+        '--label',
+        'v1',
+        '--find-timeout',
+        '300s',
+      ]);
+    });
+
+    it('gives the CLI the whole timeout', async () => {
+      const r = await run(gate({ target: { objectKey: 'gateway-firmware' } }));
+      const args = r.calls[0].args;
+      assert.equal(args[args.indexOf('--timeout') + 1], '19800s');
+      assert.ok(!args.includes('--find-timeout'));
+    });
+
+    it("gives the CLI the pull request's head as GITHUB_SHA, so it finds the scan the upload job made", async () => {
+      const r = await run(gate({ target: { objectKey: 'gateway-firmware', defaultCommit: 'head' } }));
+      assert.equal(r.calls[0].env.GITHUB_SHA, 'head');
+      assert.ok(!r.calls[0].args.includes('--commit'));
+    });
+
+    it('says in the log that it uploads nothing', async () => {
+      const r = await run(gate({ target }));
+      assert.ok(r.infos.some((m) => m.includes('nothing is uploaded') && m.includes('gateway-firmware')));
+    });
+
+    it('outputs the scan id the CLI found', async () => {
+      const r = await run(gate({ target }));
+      assert.equal(r.outputs.get('scan-id'), SCAN_ID);
+      assert.equal(r.outputs.get('scan-url'), SCAN_URL);
+    });
+
+    it('comments under the object key', async () => {
+      const r = await run(gate({ target }));
+      assert.equal(r.comments[0].key, 'gateway-firmware');
+    });
+
+    it('comments the error of a scan not found, under the object key', async () => {
+      const error = 'No scan of commit abc on gateway-firmware after 5m';
+      const r = await run(gate({ target }), { gate: noResult(error) });
+      assert.equal(r.error?.message, error);
+      assert.deepEqual(r.comments, [
+        { key: 'gateway-firmware', body: renderErrorSummary(error, undefined, 'gateway-firmware') },
+      ]);
+      assert.equal(r.outputs.has('scan-id'), false);
+    });
+  });
+
+  describe('junit', () => {
+    it('passes --junit with the absolute path to scan gate', async () => {
+      const r = await run(gate({ junit: 'evidence/junit.xml' }));
+      const args = r.calls[1].args;
+      assert.equal(args[args.indexOf('--junit') + 1], path.resolve('evidence/junit.xml'));
+    });
+
+    it('passes no --junit when unset', async () => {
+      const r = await run(gate());
+      assert.ok(!r.calls[1].args.includes('--junit'));
+    });
+  });
+
+  describe('the comparison with a base scan', () => {
+    const BASE_SCAN = '33333333-3333-4333-8333-333333333333';
+    const comparison = {
+      'base-scan': BASE_SCAN,
+      new: 3,
+      fixed: 2,
+      remaining: 7,
+      'blocking-new': 1,
+      'fail-on-new': 'high' as const,
+    };
+    const withComparison = gate({ comparison: { failOnNew: 'high', baseScan: BASE_SCAN } });
+
+    it('passes fail-on-new and base-scan to scan gate', async () => {
+      const r = await run(withComparison, { gate: done(report({ comparison })) });
+      assert.deepEqual(r.calls[1].args.slice(-6), [
+        '--fail-on-new',
+        'high',
+        '--base-scan',
+        BASE_SCAN,
+        '--format',
+        'json',
+      ]);
+    });
+
+    it('passes neither when the comparison is off', async () => {
+      const r = await run(gate());
+      assert.ok(!r.calls[1].args.includes('--fail-on-new'));
+      assert.ok(!r.calls[1].args.includes('--base-scan'));
+    });
+
+    it('outputs new, fixed, remaining and new-blocking', async () => {
+      const r = await run(withComparison, { gate: done(report({ comparison })) });
+      assert.equal(r.outputs.get('new'), '3');
+      assert.equal(r.outputs.get('fixed'), '2');
+      assert.equal(r.outputs.get('remaining'), '7');
+      assert.equal(r.outputs.get('new-blocking'), '1');
+    });
+
+    it('reads a list total as an object with total', async () => {
+      const r = await run(withComparison, {
+        gate: done(report({ comparison: { ...comparison, new: { total: 4 } } })),
+      });
+      assert.equal(r.outputs.get('new'), '4');
+    });
+
+    for (const [name, body] of [
+      ['absent', undefined],
+      ['null', null],
+      ['without a base scan', { new: 1, 'blocking-new': 1 }],
+    ] as const) {
+      it(`leaves the outputs empty when the comparison is ${name}`, async () => {
+        const r = await run(gate(), {
+          gate: done(report(body === undefined ? {} : { comparison: body as GateReport['comparison'] })),
+        });
+        for (const output of ['new', 'fixed', 'remaining', 'new-blocking']) {
+          assert.equal(r.outputs.has(output), false, output);
+        }
+        assert.ok(!r.summaries[0].includes('against base scan'));
+      });
+    }
+
+    it('fails the step on new blocking CVEs, with the line in the summary and the comment', async () => {
+      const failure = '1 new reachable or unresolved CVE at high or above against base scan ' + BASE_SCAN;
+      const r = await run(withComparison, {
+        gate: gateFailed(report({ passed: false, comparison, failures: [failure] })),
+      });
+      assert.deepEqual(r.failed, [failure]);
+      const line = `New critical/high: **1** against base scan \`${BASE_SCAN}\` (all severities: 3 new, 2 fixed, 7 remaining).`;
+      assert.ok(r.summaries[0].includes(`\n${line}\n`));
+      assert.ok(r.comments[0].body.includes(`\n${line}\n`));
+    });
+
+    it('says at fail-on none that only new CVEs fail the step', async () => {
+      const r = await run(gate({ failOn: 'none', comparison: { failOnNew: 'high', baseScan: BASE_SCAN } }), {
+        gate: done(report({ 'fail-on': 'none', comparison: { ...comparison, 'blocking-new': 0 } })),
+      });
+      assert.ok(r.summaries[0].includes('only new CVEs against the base scan fail the step'));
+      assert.ok(r.summaries[0].includes('New critical/high: 0 against base scan'));
     });
   });
 
@@ -606,6 +903,73 @@ describe('gate: true', () => {
       const r = await run(gate(), { gate: done({ 'scan-id': SCAN_ID }) });
       assert.match(r.error?.message ?? '', /^analyzer scan gate printed no decision: \{"scan-id":/);
     });
+  });
+});
+
+describe('the pull request comment', () => {
+  it('comments the summary, headed with the object key', async () => {
+    const r = await run(gate());
+    assert.deepEqual(r.comments, [
+      { key: 'gateway-firmware', body: renderSummary(report(), 'gateway-firmware') },
+    ]);
+    assert.match(r.comments[0].body, /^## Exein Analyzer release gate: passed for `gateway-firmware`\n/);
+  });
+
+  it('comments the failures of a failed gate', async () => {
+    const failure = '1 reachable or unresolved CVE at high or above';
+    const r = await run(gate({ failOn: 'high' }), {
+      gate: gateFailed(report({ 'fail-on': 'high', passed: false, blocking: 1, failures: [failure] })),
+    });
+    assert.equal(r.comments.length, 1);
+    assert.ok(r.comments[0].body.includes(`- ${failure}\n`));
+    assert.match(r.comments[0].body, /release gate: failed for/);
+  });
+
+  it('keys an object named by its id by that id', async () => {
+    const r = await run(gate({ target: BY_ID }));
+    assert.equal(r.comments[0].key, OBJECT_ID);
+  });
+
+  it('keys a scan made earlier by the object of the scan', async () => {
+    const r = await run(gate({ target: { scanId: SCAN_ID } }));
+    assert.equal(r.comments[0].key, OBJECT_ID);
+  });
+
+  it('comments the error of a gate with no result, with the link', async () => {
+    const error = 'the timeout ran out';
+    const r = await run(gate(), { gate: noResult(error) });
+    assert.deepEqual(r.comments, [
+      { key: 'gateway-firmware', body: renderErrorSummary(error, SCAN_URL, 'gateway-firmware') },
+    ]);
+  });
+
+  it('writes the error summary before it comments, so a slow comment cannot hold it back', async () => {
+    const r = await run(gate(), { gate: noResult('the timeout ran out') });
+    assert.deepEqual(r.writes, ['summary', 'comment']);
+  });
+
+  it('fences an object key with a backtick so the heading stays code', () => {
+    assert.ok(
+      renderSummary(report(), 'a`b').startsWith('## Exein Analyzer release gate: passed for `` a`b ``\n'),
+    );
+    assert.ok(
+      renderErrorSummary('x', undefined, 'a`b').startsWith('## Exein Analyzer: error for `` a`b ``\n'),
+    );
+  });
+
+  it('does not comment the error of a scan made earlier, whose object is not known', async () => {
+    const r = await run(gate({ target: { scanId: SCAN_ID } }), { gate: noResult('no such scan') });
+    assert.deepEqual(r.comments, []);
+  });
+
+  it('does not comment an upload without the gate', async () => {
+    const r = await run(scan());
+    assert.deepEqual(r.comments, []);
+  });
+
+  it('does not comment the status of a scan', async () => {
+    const r = await run(status());
+    assert.deepEqual(r.comments, []);
   });
 });
 
@@ -919,6 +1283,115 @@ describe('renderSummary', () => {
     });
   });
 
+  it('shows the fix-now count when the server sends one', () => {
+    const md = renderSummary(report({ 'cve-counts': counts({ 'fix-now': 2 }) }));
+    assert.ok(
+      md.includes(
+        '\nFix now: **2** CVEs are reachable and dangerous (in CISA KEV or above the EPSS threshold).\n',
+      ),
+    );
+  });
+
+  it('shows the fix-now object of the v2 counts, with its split per severity', () => {
+    const md = renderSummary(
+      report({
+        'cve-counts': counts({
+          'fix-now': { total: 3, critical: 1, high: 2, medium: 0, low: 0, unknown: 0 },
+        }),
+      }),
+    );
+    assert.ok(
+      md.includes(
+        '\nFix now: **3** CVEs are reachable and dangerous (in CISA KEV or above the EPSS threshold): 1 critical, 2 high.\n',
+      ),
+    );
+  });
+
+  it('shows a fix-now object with none, without a split', () => {
+    const md = renderSummary(
+      report({
+        'cve-counts': counts({
+          'fix-now': { total: 0, critical: 0, high: 0, medium: 0, low: 0, unknown: 0 },
+        }),
+      }),
+    );
+    assert.ok(
+      md.includes(
+        '\nFix now: 0 CVEs are reachable and dangerous (in CISA KEV or above the EPSS threshold).\n',
+      ),
+    );
+  });
+
+  it('ignores a fix-now object with no total', () => {
+    const md = renderSummary(
+      report({ 'cve-counts': counts({ 'fix-now': { high: 1 } as unknown as FixNow }) }),
+    );
+    assert.ok(!md.includes('Fix now'));
+  });
+
+  it('leaves out a severity of the fix-now split that is not a number', () => {
+    const md = renderSummary(
+      report({
+        'cve-counts': counts({
+          'fix-now': { total: 2, critical: '1', high: 2, medium: { total: 1 } } as unknown as FixNow,
+        }),
+      }),
+    );
+    assert.ok(md.includes('(in CISA KEV or above the EPSS threshold): 2 high.\n'));
+  });
+
+  it('shows no split when the fix-now total is none', () => {
+    const md = renderSummary(report({ 'cve-counts': counts({ 'fix-now': { total: 0, high: 1 } }) }));
+    assert.ok(
+      md.includes(
+        '\nFix now: 0 CVEs are reachable and dangerous (in CISA KEV or above the EPSS threshold).\n',
+      ),
+    );
+  });
+
+  it('falls back to the snake-case fix-now when the kebab-case one has no total', () => {
+    const md = renderSummary(
+      report({ 'cve-counts': counts({ 'fix-now': { high: 1 } as unknown as FixNow, fix_now: 1 }) }),
+    );
+    assert.ok(md.includes('\nFix now: **1** CVE is reachable'));
+  });
+
+  it('reads the fix-now count in snake case too, and says none', () => {
+    const md = renderSummary(report({ 'cve-counts': counts({ fix_now: 0 }) }));
+    assert.ok(md.includes('\nFix now: 0 CVEs are reachable'));
+  });
+
+  it('says a fix-now gate passed with no fix-now CVE', () => {
+    const md = renderSummary(report({ 'fail-on': 'fix-now', 'fix-now': 0 }));
+    assert.ok(md.includes('\nNo fix-now CVE blocks at fail-on `fix-now`.\n'));
+    assert.ok(md.includes('| Critical | 0 | 0 | 0 | 0 | not gated |'));
+  });
+
+  it('reads the top-level fix-now of the gate report when the counts have none', () => {
+    const md = renderSummary(report({ 'fix-now': 1 }));
+    assert.ok(md.includes('\nFix now: **1** CVE is reachable and dangerous'));
+  });
+
+  it('ignores a null top-level fix-now', () => {
+    assert.ok(!renderSummary(report({ 'fix-now': null })).includes('Fix now'));
+  });
+
+  it('treats a null fix-now, as during a deploy, like no count, never as 0', () => {
+    const md = renderSummary(report({ 'cve-counts': counts({ 'fix-now': null }) }));
+    assert.ok(!md.includes('Fix now'));
+    assert.equal(md, renderSummary(report({ 'cve-counts': counts() })));
+  });
+
+  it('says nothing of fix-now when the server sends no count', () => {
+    assert.ok(!renderSummary(report()).includes('Fix now'));
+  });
+
+  it('names the object in the heading, for the comment', () => {
+    assert.ok(
+      renderSummary(report(), 'gateway').startsWith('## Exein Analyzer release gate: passed for `gateway`\n'),
+    );
+  });
+
   it('says why the report is missing', () => {
     const md = renderSummary(
       report({
@@ -930,6 +1403,291 @@ describe('renderSummary', () => {
       md.endsWith(
         `\nThe PDF report of scan ${SCAN_ID} is missing: the scan has no score. The gate does not need it.\n`,
       ),
+    );
+  });
+});
+
+describe('renderComparisonLine', () => {
+  it('names the severities at fail-on-new or above', () => {
+    assert.equal(
+      renderComparisonLine({ baseScan: 'b', blockingNew: 2, failOnNew: 'critical' }),
+      'New critical: **2** against base scan `b`.',
+    );
+    assert.equal(
+      renderComparisonLine({ baseScan: 'b', blockingNew: 0, failOnNew: 'medium' }),
+      'New critical/high/medium: 0 against base scan `b`.',
+    );
+  });
+
+  it('lists only the totals the CLI sent', () => {
+    assert.equal(
+      renderComparisonLine({ baseScan: 'b', blockingNew: 0, failOnNew: 'high', fixed: 4 }),
+      'New critical/high: 0 against base scan `b` (all severities: 4 fixed).',
+    );
+  });
+
+  it('says why the scans were not compared', () => {
+    assert.equal(
+      renderComparisonLine({
+        baseScan: 'b',
+        failOnNew: 'high',
+        notComparedReason: 'scan s ended with status error',
+      }),
+      'New critical/high: unknown against base scan `b`. Not compared: scan s ended with status error.',
+    );
+  });
+
+  it('says blocking, and unknown, when the CLI sent no fail-on-new or blocking-new', () => {
+    assert.equal(renderComparisonLine({ baseScan: 'b' }), 'New blocking: unknown against base scan `b`.');
+  });
+});
+
+describe('the config file', () => {
+  const CONFIG = path.join(OUT_DIR, 'exein-ci-config.toml');
+  const UNSET = gate({ failOn: undefined, timeoutSeconds: undefined });
+  const gateArgs = (r: Run) => r.calls[1].args;
+
+  describe('neither a fail-on input nor a config file', () => {
+    let r: Run;
+    before(async () => {
+      r = await run(UNSET, { gate: done(report({ 'fail-on': 'fix-now', 'fix-now': 0 })) });
+    });
+
+    it('passes fail-on fix-now and the timeout left of 1h, the defaults of the action', () => {
+      assert.deepEqual(gateArgs(r), [
+        'scan',
+        'gate',
+        '--scan',
+        SCAN_ID,
+        '--fail-on',
+        'fix-now',
+        '--timeout',
+        '3600s',
+        '--format',
+        'json',
+      ]);
+    });
+
+    it('says the action set fail-on', () => {
+      assert.ok(r.summaries[0].includes("fail-on `fix-now` from the action's default."));
+    });
+  });
+
+  it('passes the timeout of 1h by object key, with neither a timeout input nor a config file', async () => {
+    const r = await run(
+      gate({ failOn: undefined, timeoutSeconds: undefined, target: { objectKey: 'gateway-firmware' } }),
+    );
+    const args = r.calls[0].args;
+    assert.equal(args[args.indexOf('--timeout') + 1], '3600s');
+  });
+
+  it('leaves the timeout to the config file by object key', async () => {
+    const r = await run(
+      gate({ failOn: undefined, timeoutSeconds: undefined, target: { objectKey: 'gateway-firmware' } }),
+      {},
+      { files: [CONFIG] },
+    );
+    assert.ok(!r.calls[0].args.includes('--timeout'));
+  });
+
+  it('passes the fail-on and timeout inputs over a config file', async () => {
+    const r = await run(gate({ failOn: 'high', timeoutSeconds: 600 }), {}, { files: [CONFIG] });
+    const args = gateArgs(r);
+    assert.equal(args[args.indexOf('--fail-on') + 1], 'high');
+    assert.equal(args[args.indexOf('--timeout') + 1], '600s');
+    assert.ok(!args.includes('--config'));
+  });
+
+  it('leaves fail-on and timeout to exein-ci-config.toml in the workspace, which the CLI finds', async () => {
+    const r = await run(UNSET, {}, { files: [CONFIG] });
+    assert.deepEqual(gateArgs(r), ['scan', 'gate', '--scan', SCAN_ID, '--format', 'json']);
+  });
+
+  it('leaves fail-on to the file of ANALYZER_CI_CONFIG', async () => {
+    const r = await run(UNSET, {}, { configEnv: 'ci/gate.toml' });
+    assert.ok(!gateArgs(r).includes('--fail-on'));
+  });
+
+  it('passes the config input as --config, resolved against the workspace, and no fail-on', async () => {
+    const file = path.join(OUT_DIR, 'ci', 'gate.toml');
+    const r = await run(gate({ failOn: undefined, config: 'ci/gate.toml' }), {}, { files: [file] });
+    const args = gateArgs(r);
+    assert.equal(args[args.indexOf('--config') + 1], file);
+    assert.ok(!args.includes('--fail-on'));
+  });
+
+  it('passes the config input to scan new too, which checks the file before it uploads', async () => {
+    const file = path.join(OUT_DIR, 'ci', 'gate.toml');
+    const r = await run(gate({ config: 'ci/gate.toml' }), {}, { files: [file] });
+    const args = r.calls[0].args;
+    assert.equal(args[1], 'new');
+    assert.equal(args[args.indexOf('--config') + 1], file);
+  });
+
+  it('passes no --config to scan new without the config input', async () => {
+    const r = await run(UNSET, {}, { files: [CONFIG] });
+    assert.ok(!r.calls[0].args.includes('--config'));
+  });
+
+  describe('a config input that names no file', () => {
+    let r: Run;
+    before(async () => {
+      r = await run(gate({ config: 'ci/missing.toml' }));
+    });
+
+    it('fails before the upload', () => {
+      assert.match(
+        r.error?.message ?? '',
+        /^config: ci\/missing.toml does not exist \(looked for \/work\/ci\/missing.toml\)$/,
+      );
+      assert.equal(r.calls.length, 0);
+    });
+  });
+
+  describe('a config file with a CLI older than v1.2.0, which would not read it', () => {
+    let r: Run;
+    before(async () => {
+      r = await run({ ...UNSET, cliVersion: 'v1.1.0' }, {}, { files: [CONFIG] });
+    });
+
+    it("fails before the upload, instead of gating on the old CLI's critical", () => {
+      assert.match(r.error?.message ?? '', /^cli-version v1\.1\.0 does not read exein-ci-config\.toml/);
+      assert.equal(r.calls.length, 0);
+    });
+  });
+
+  it('runs a config file with a release candidate of v1.2.0', async () => {
+    const r = await run({ ...UNSET, cliVersion: 'v1.2.0-rc.1' }, {}, { files: [CONFIG] });
+    assert.equal(r.error, undefined);
+  });
+
+  it('runs an old CLI without a config file, with fix-now passed', async () => {
+    const r = await run(
+      { ...UNSET, cliVersion: 'v1.1.0' },
+      { gate: done(report({ 'fail-on': 'fix-now', 'fix-now': 0 })) },
+    );
+    assert.ok(gateArgs(r).includes('fix-now'));
+  });
+
+  it('outputs the number of ignored CVEs', async () => {
+    const r = await run(UNSET, { gate: done(report({ ignored: [IGNORED], 'blocking-before-ignores': 1 })) });
+    assert.equal(r.outputs.get('ignored'), '1');
+  });
+
+  it('counts a CVE ignored of both fail-on and fail-on-new once', async () => {
+    const both = [IGNORED, { ...IGNORED, rule: 'fail-on-new' }];
+    const r = await run(UNSET, { gate: done(report({ ignored: both, 'blocking-before-ignores': 1 })) });
+    assert.equal(r.outputs.get('ignored'), '1');
+    assert.ok(r.summaries[0].includes('1 CVE ignored by `exein-ci-config.toml`.'));
+  });
+
+  it('outputs no ignored count from a CLI that sends no ignore list', async () => {
+    const r = await run(UNSET);
+    assert.equal(r.outputs.has('ignored'), false);
+  });
+
+  it('shows the ignored CVEs in the pull request comment', async () => {
+    const r = await run(UNSET, { gate: done(report({ ignored: [IGNORED], 'blocking-before-ignores': 1 })) });
+    assert.ok(r.comments[0].body.includes('1 CVE ignored by exein-ci-config.toml'));
+  });
+});
+
+const IGNORED: IgnoredCve = {
+  id: 'CVE-2023-4911',
+  reason: 'glibc tunables; no setuid | binaries <b>',
+  expires: '2027-01-31',
+  components: ['glibc'],
+  rule: 'fail-on',
+};
+
+describe('renderSummary with a config file', () => {
+  const withFile = report({
+    'fail-on': 'high',
+    blocking: 0,
+    'blocking-before-ignores': 1,
+    ignored: [IGNORED, { ...IGNORED, id: 'CVE-2024-1', components: [], rule: 'fail-on-new' }],
+    config: { path: '/work/exein-ci-config.toml', sha256: 'ab' },
+    sources: { 'fail-on': 'file', timeout: 'default' },
+  });
+  const md = renderSummary(withFile);
+
+  it('says where fail-on came from', () => {
+    assert.ok(md.includes('fail-on `high` from `exein-ci-config.toml`.'));
+  });
+
+  it('gives the blocking count after the ignore list, and before', () => {
+    assert.ok(
+      md.includes('Blocking: 0 after the ignore list (1 before); 2 CVEs ignored by `exein-ci-config.toml`.'),
+    );
+  });
+
+  it('lists the ignored CVEs, folded, with their reasons escaped', () => {
+    assert.ok(md.includes('<details>\n<summary>2 CVEs ignored by exein-ci-config.toml</summary>'));
+    assert.ok(
+      md.includes(
+        '| <code>CVE-2023-4911</code> | glibc tunables; no setuid \\| binaries &lt;b&gt; | 2027-01-31 | glibc | fail-on |',
+      ),
+    );
+    assert.ok(
+      md.includes(
+        '| <code>CVE-2024-1</code> | glibc tunables; no setuid \\| binaries &lt;b&gt; | 2027-01-31 | all | fail-on-new |',
+      ),
+    );
+  });
+
+  it('escapes a backslash before a pipe, so the cell does not split', () => {
+    const slashed = renderSummary(
+      report({
+        'fail-on': 'high',
+        blocking: 0,
+        'blocking-before-ignores': 1,
+        ignored: [{ ...IGNORED, id: 'CVE-1\\|x', reason: 'a\\|b' }],
+        config: { path: '/work/exein\\ci|config.toml', sha256: 'ab' },
+        sources: { 'fail-on': 'file' },
+      }),
+    );
+    assert.ok(
+      slashed.includes('| <code>CVE-1\\\\\\|x</code> | a\\\\\\|b | 2027-01-31 | glibc | fail-on |'),
+      slashed,
+    );
+    // The summary line is HTML, where a Markdown escape shows as written.
+    assert.ok(slashed.includes('<summary>1 CVE ignored by exein\\ci|config.toml</summary>'), slashed);
+  });
+
+  it('puts the folded list last, so a cut comment keeps the counts above it', () => {
+    assert.ok(md.trimEnd().endsWith('</details>'), md);
+    assert.ok(md.indexOf('| High | 1 | 1 | 0 | 0 | **1** |') < md.indexOf('<details>'));
+  });
+
+  it('keeps the raw table, and says it counts before the ignore list', () => {
+    assert.ok(md.includes('| High | 1 | 1 | 0 | 0 | **1** |'));
+    assert.ok(md.includes('The table counts every CVE, before the ignore list.'));
+  });
+
+  it('names the flag and the default as sources', () => {
+    assert.ok(renderSummary(report({ sources: { 'fail-on': 'flag' } })).includes('from the fail-on input.'));
+    assert.ok(
+      renderSummary(report({ sources: { 'fail-on': 'default' } })).includes("from the CLI's default."),
+    );
+  });
+
+  it('shows no ignore list, source or note from an older CLI', () => {
+    const old = renderSummary(report());
+    assert.ok(!old.includes('ignore'));
+    assert.ok(!old.includes(' from '));
+  });
+
+  it('shows no ignore list when nothing was ignored', () => {
+    const none = renderSummary(
+      report({ ignored: [], 'blocking-before-ignores': 0, sources: { 'fail-on': 'file' } }),
+    );
+    assert.ok(!none.includes('ignore'));
+  });
+
+  it('gives the new blocking count before the ignore list when it differs', () => {
+    assert.equal(
+      renderComparisonLine({ baseScan: 'b', blockingNew: 0, blockingNewBeforeIgnores: 2, failOnNew: 'high' }),
+      'New critical/high: 0 (2 before the ignore list) against base scan `b`.',
     );
   });
 });

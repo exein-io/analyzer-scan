@@ -1,7 +1,15 @@
 import { spawn } from 'child_process';
 import * as path from 'path';
 import * as readline from 'readline';
-import { formatSeconds, type FailOn, type Upload } from './inputs.js';
+import {
+  FAIL_ON_SEVERITIES,
+  formatSeconds,
+  type Comparison,
+  type FailOn,
+  type LatestOfObject,
+  type Severity,
+  type Upload,
+} from './inputs.js';
 
 /** The CVEs of one severity. */
 export interface CveTiers {
@@ -22,6 +30,125 @@ export interface CveCounts {
   medium: CveTiers;
   low: CveTiers;
   unknown: CveTiers;
+  /**
+   * The CVEs that are reachable and dangerous (in CISA KEV or above the EPSS threshold), on servers that send
+   * it: an object with the total and the split per severity. A bare number, or `fix_now`, is read too.
+   */
+  'fix-now'?: FixNow | number | null;
+  fix_now?: FixNow | number | null;
+}
+
+/** The fix-now CVEs: the total, and per severity. */
+export interface FixNow {
+  total: number;
+  critical?: number;
+  high?: number;
+  medium?: number;
+  low?: number;
+  unknown?: number;
+}
+
+const FIX_NOW_SEVERITIES = ['critical', 'high', 'medium', 'low', 'unknown'] as const;
+
+/** One fix-now body: a bare number is the total, with no split; a split keeps only the severities that are numbers. */
+function readFixNow(body: unknown): FixNow | undefined {
+  if (typeof body === 'number') {
+    return { total: body };
+  }
+  if (!body || typeof body !== 'object') {
+    return undefined;
+  }
+  const split = body as Record<string, unknown>;
+  if (typeof split.total !== 'number') {
+    return undefined;
+  }
+  const fixNow: FixNow = { total: split.total };
+  for (const sev of FIX_NOW_SEVERITIES) {
+    const n = split[sev];
+    if (typeof n === 'number') {
+      fixNow[sev] = n;
+    }
+  }
+  return fixNow;
+}
+
+/** The fix-now count of the counts, when the server sends one; a bare number has no split. */
+export function fixNowCount(counts: CveCounts): FixNow | undefined {
+  return readFixNow(counts['fix-now']) ?? readFixNow(counts.fix_now);
+}
+
+/** One list of a comparison: a bare total, or an object with `total`. */
+export type ComparisonTotal = number | { total: number };
+
+/**
+ * The comparison with the base scan, which `scan gate --fail-on-new --base-scan` adds to its report (CLI v1.2.0).
+ * Null or absent when the gate compared nothing.
+ */
+export interface ComparisonReport {
+  'base-scan': string;
+  new?: ComparisonTotal | null;
+  fixed?: ComparisonTotal | null;
+  remaining?: ComparisonTotal | null;
+  /** The new CVEs at `fail-on-new` or above that are reachable or unresolved. */
+  'blocking-new'?: number | null;
+  'fail-on-new'?: Severity | null;
+  /** Why the scans were not compared, such as a scan that did not succeed; the counts are then null. */
+  'not-compared-reason'?: string | null;
+  /** `blocking-new` before the config file's ignore list (CLI v1.2.0); equal to it when nothing was ignored. */
+  'blocking-new-before-ignores'?: number | null;
+}
+
+/** The comparison of a report, read leniently: each count that is not a number is left out. */
+export interface ComparisonCounts {
+  baseScan: string;
+  new?: number;
+  fixed?: number;
+  remaining?: number;
+  blockingNew?: number;
+  blockingNewBeforeIgnores?: number;
+  failOnNew?: Severity;
+  notComparedReason?: string;
+}
+
+function readTotal(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    return value;
+  }
+  const total = (value as { total?: unknown } | null | undefined)?.total;
+  return typeof total === 'number' ? total : undefined;
+}
+
+/** The comparison of the gate's report, when it ran one; undefined when there is none or it names no base scan. */
+export function readComparison(body: unknown): ComparisonCounts | undefined {
+  if (!body || typeof body !== 'object') {
+    return undefined;
+  }
+  const c = body as Record<string, unknown>;
+  if (typeof c['base-scan'] !== 'string' || !c['base-scan']) {
+    return undefined;
+  }
+  const counts: ComparisonCounts = { baseScan: c['base-scan'] };
+  for (const list of ['new', 'fixed', 'remaining'] as const) {
+    const total = readTotal(c[list]);
+    if (total !== undefined) {
+      counts[list] = total;
+    }
+  }
+  if (typeof c['blocking-new'] === 'number') {
+    counts.blockingNew = c['blocking-new'];
+  }
+  if (typeof c['blocking-new-before-ignores'] === 'number') {
+    counts.blockingNewBeforeIgnores = c['blocking-new-before-ignores'];
+  }
+  const failOnNew = c['fail-on-new'];
+  if (FAIL_ON_SEVERITIES.includes(failOnNew as Severity)) {
+    counts.failOnNew = failOnNew as Severity;
+  }
+  const reason = c['not-compared-reason'];
+  if (typeof reason === 'string' && reason) {
+    counts.notComparedReason = reason;
+  }
+  return counts;
 }
 
 /** What `analyzer scan new --format json` prints. */
@@ -42,6 +169,24 @@ export interface ScanStatus {
   finished: boolean;
 }
 
+/** A CVE the config file's ignore list cleared, which would have blocked otherwise (CLI v1.2.0). */
+export interface IgnoredCve {
+  id: string;
+  reason: string;
+  /** The date the entry stops applying, `YYYY-MM-DD`. */
+  expires: string;
+  /** The components it clears the CVE in; empty for every component. */
+  components: string[];
+  /** The rule it cleared the CVE of. */
+  rule: 'fail-on' | 'fail-on-new' | string;
+}
+
+/** Where each value of the gate came from (CLI v1.2.0): a flag, the config file, or the CLI's default. */
+export interface GateSources {
+  'fail-on'?: 'flag' | 'file' | 'default' | string;
+  [value: string]: string | undefined;
+}
+
 /** What `analyzer scan gate --format json` prints when it decided, on exit 0 and 1. */
 export interface GateReport {
   'scan-id': string;
@@ -52,6 +197,8 @@ export interface GateReport {
   passed: boolean;
   /** Null when the scan has no counts. */
   blocking: number | null;
+  /** The scan's fix-now total, from a CLI that sends it; null when the server sends none. */
+  'fix-now'?: number | null;
   'cve-counts': CveCounts | null;
   'no-counts-reason': string | null;
   /** Each null when that file is missing. */
@@ -62,12 +209,40 @@ export interface GateReport {
   failures: string[];
   /** Why the report is missing. */
   warnings: string[];
+  /** The comparison with the base scan, with `--fail-on-new` and `--base-scan` (CLI v1.2.0); absent otherwise. */
+  comparison?: ComparisonReport | null;
+  /** `blocking` before the config file's ignore list (CLI v1.2.0). Absent from an older CLI. */
+  'blocking-before-ignores'?: number | null;
+  /** The CVEs the config file's ignore list cleared (CLI v1.2.0). Absent from an older CLI. */
+  ignored?: IgnoredCve[];
+  /** The config file the gate read, or null when it read none (CLI v1.2.0). */
+  config?: { path: string; sha256: string } | null;
+  /** Where each value came from (CLI v1.2.0). */
+  sources?: GateSources | null;
+}
+
+/** The report's ignored CVEs, read leniently: none from an older CLI, and only entries with an id. */
+export function readIgnored(report: GateReport): IgnoredCve[] {
+  if (!Array.isArray(report.ignored)) {
+    return [];
+  }
+  return report.ignored
+    .filter((e): e is IgnoredCve => !!e && typeof e === 'object' && typeof e.id === 'string')
+    .map((e) => ({
+      id: e.id,
+      reason: typeof e.reason === 'string' ? e.reason : '',
+      expires: typeof e.expires === 'string' ? e.expires : '',
+      components: Array.isArray(e.components) ? e.components.filter((c) => typeof c === 'string') : [],
+      rule: typeof e.rule === 'string' ? e.rule : '',
+    }));
 }
 
 /** How the action connects the CLI: by environment, so the key stays out of the process list. */
 export interface CliEnv {
   ANALYZER_API_KEY: string;
   ANALYZER_URL: string;
+  /** The commit `scan new` records when no --commit is given, over the runner's own. */
+  GITHUB_SHA?: string;
 }
 
 export interface CliCall {
@@ -105,15 +280,23 @@ export function cliEnv(apiKey: string, apiUrl: string): CliEnv {
   return { ANALYZER_API_KEY: apiKey, ANALYZER_URL: apiUrl.replace(/\/+$/, '') };
 }
 
+/** The environment without the step's inputs, which the runner passes as `INPUT_*` variables. */
+function withoutInputs(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('INPUT_')));
+}
+
 /**
- * Runs the CLI at `analyzerPath`. Its stderr is its progress, passed to `log` line by line as it comes, so
- * a wait of hours shows in the job log. Its stdout is kept for the JSON document it ends with.
+ * Runs the CLI at `analyzerPath`, in `cwd` (the action's own by default). Its stderr is its progress, passed to
+ * `log` line by line as it comes, so a wait of hours shows in the job log. Its stdout is kept for the JSON
+ * document it ends with.
  */
-export function spawnCli(analyzerPath: string, log: (line: string) => void): CliRunner {
+export function spawnCli(analyzerPath: string, log: (line: string) => void, cwd?: string): CliRunner {
   return ({ args, env, timeoutSeconds }) =>
     new Promise((resolve, reject) => {
       const child = spawn(analyzerPath, args, {
-        env: { ...process.env, ...env },
+        ...(cwd ? { cwd } : {}),
+        // Without the step's inputs (`INPUT_*`), so the CLI never sees the github-token.
+        env: { ...withoutInputs(process.env), ...env },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       let stopped: Error | undefined;
@@ -202,17 +385,27 @@ function scanNewArgs(upload: Upload): string[] {
     '--type',
     upload.scanType,
     ...(upload.buildVex ? ['--vex', path.resolve(upload.buildVex)] : []),
+    ...(upload.label ? ['--label', upload.label] : []),
+    ...(upload.commit ? ['--commit', upload.commit] : []),
+    ...(upload.digest ? ['--digest', upload.digest] : []),
   ];
 }
 
-/** `analyzer scan new`: uploads the image, which starts a scan. The runner stops it after `timeoutSeconds`. */
+/**
+ * `analyzer scan new`: uploads the image, which starts a scan. The runner stops it after `timeoutSeconds`. With
+ * `config`, passed as `--config` (CLI v1.2.0), the CLI checks that config file before it uploads anything.
+ */
 export async function scanNew(
   cli: CliRunner,
   env: CliEnv,
   upload: Upload,
   timeoutSeconds?: number,
+  config?: string,
 ): Promise<NewScan> {
-  const { json } = await run(cli, env, scanNewArgs(upload), [EXIT_DONE], timeoutSeconds);
+  // CLI v1.2.0 and later read the commit from GITHUB_SHA; v1.1.0 ignores it.
+  const newEnv = upload.defaultCommit ? { ...env, GITHUB_SHA: upload.defaultCommit } : env;
+  const args = [...scanNewArgs(upload), ...(config ? ['--config', config] : [])];
+  const { json } = await run(cli, newEnv, args, [EXIT_DONE], timeoutSeconds);
   const scan = json as NewScan;
   if (typeof scan.id !== 'string') {
     throw new CliError(EXIT_DONE, `analyzer scan new printed no scan id: ${JSON.stringify(json)}`);
@@ -239,25 +432,57 @@ export async function scanStatus(
 }
 
 export interface GateArgs {
-  scanId: string;
-  failOn: FailOn;
-  timeoutSeconds: number;
-  outDir: string;
+  /** The scan by its id, or the latest scan of an object's commit (`--object-key`, CLI v1.2.0). */
+  target: { scanId: string } | LatestOfObject;
+  /** Passed as `--fail-on` when set; unset, the config file or the CLI's default decides. */
+  failOn?: FailOn;
+  /** The config file, passed as `--config` when set; unset, the CLI finds `exein-ci-config.toml` itself. */
+  config?: string;
+  comparison?: Comparison;
+  /** The JUnit report's path. */
+  junit?: string;
+  /** Passed as `--timeout` when set; unset, the config file or the CLI's default decides. */
+  timeoutSeconds?: number;
+  /**
+   * Passed as `--out-dir` when set. The action leaves it unset, so the config file's `[report] out-dir` applies;
+   * the CLI's default is its working directory, the workspace.
+   */
+  outDir?: string;
 }
 
-function scanGateArgs({ scanId, failOn, timeoutSeconds, outDir }: GateArgs): string[] {
-  // Whole seconds, so the CLI reads the duration exactly as the action did.
+function targetArgs(target: GateArgs['target']): string[] {
+  if ('scanId' in target) {
+    return ['--scan', target.scanId];
+  }
+  return [
+    '--object-key',
+    target.objectKey,
+    ...(target.commit ? ['--commit', target.commit] : []),
+    ...(target.label ? ['--label', target.label] : []),
+    ...(target.findTimeoutSeconds !== undefined ? ['--find-timeout', `${target.findTimeoutSeconds}s`] : []),
+  ];
+}
+
+export function scanGateArgs({
+  target,
+  failOn,
+  config,
+  comparison,
+  junit,
+  timeoutSeconds,
+  outDir,
+}: GateArgs): string[] {
   return [
     'scan',
     'gate',
-    '--scan',
-    scanId,
-    '--fail-on',
-    failOn,
-    '--timeout',
-    `${timeoutSeconds}s`,
-    '--out-dir',
-    outDir,
+    ...targetArgs(target),
+    ...(config ? ['--config', config] : []),
+    ...(failOn ? ['--fail-on', failOn] : []),
+    // Whole seconds, so the CLI reads the duration exactly as the action did.
+    ...(timeoutSeconds !== undefined ? ['--timeout', `${timeoutSeconds}s`] : []),
+    ...(outDir ? ['--out-dir', outDir] : []),
+    ...(comparison ? ['--fail-on-new', comparison.failOnNew, '--base-scan', comparison.baseScan] : []),
+    ...(junit ? ['--junit', path.resolve(junit)] : []),
   ];
 }
 
@@ -266,7 +491,11 @@ function scanGateArgs({ scanId, failOn, timeoutSeconds, outDir }: GateArgs): str
  * and decides. The exit code is the decision, so `passed` follows it.
  */
 export async function scanGate(cli: CliRunner, env: CliEnv, args: GateArgs): Promise<GateReport> {
-  const { code, json } = await run(cli, env, scanGateArgs(args), [EXIT_DONE, EXIT_GATE_FAILED]);
+  // By object key, the CLI reads the commit from GITHUB_SHA, as scan new does, so both jobs name one commit.
+  const { target } = args;
+  const gateEnv =
+    'objectKey' in target && target.defaultCommit ? { ...env, GITHUB_SHA: target.defaultCommit } : env;
+  const { code, json } = await run(cli, gateEnv, scanGateArgs(args), [EXIT_DONE, EXIT_GATE_FAILED]);
   const report = json as GateReport;
   if (typeof report.passed !== 'boolean' || !Array.isArray(report.failures)) {
     throw new CliError(code, `analyzer scan gate printed no decision: ${JSON.stringify(json)}`);

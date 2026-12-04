@@ -1,6 +1,6 @@
 {
     "name": "analyzer-scan",
-    "version": "2.0.0",
+    "version": "3.0.0",
     "description": "GitHub Action for scanning Docker images and Linux firmware with Exein Analyzer",
     "main": "dist/index.js",
     "author": "Exein SpA",
