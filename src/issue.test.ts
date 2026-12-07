@@ -11,6 +11,7 @@ import {
   issueBody,
   issueMarker,
   issueTitle,
+  restIssueApi,
   type GitHubIssue,
 } from './issue.js';
 import { DEFAULT_ISSUE_LABEL, type GateOutputsInputs } from './inputs.js';
@@ -260,6 +261,24 @@ describe('findIssue', () => {
   it('skips a pull request and an issue of another object', () => {
     assert.equal(findIssue([issue({ pull_request: {}, user: { login: 'me' } })], KEY, 'me'), undefined);
     assert.equal(findIssue([issue({ user: { login: 'me' } })], 'other', 'me'), undefined);
+  });
+});
+
+describe('restIssueApi.listOpen', () => {
+  it("reads every page, so the object's issue past the first 100 is found", async () => {
+    const urls: string[] = [];
+    const fetchPages = (async (url: string | URL | Request) => {
+      urls.push(String(url));
+      const page = Number(new URL(String(url)).searchParams.get('page') ?? '1');
+      const count = page === 1 ? 100 : 3;
+      const list = Array.from({ length: count }, (_, i) => ({ number: (page - 1) * 100 + i + 1 }));
+      return new Response(JSON.stringify(list), { status: 200 });
+    }) as typeof fetch;
+    const api = restIssueApi({ apiUrl: API, repository: REPO, token: TOKEN, fetch: fetchPages });
+    const open = await api.listOpen(DEFAULT_ISSUE_LABEL);
+    assert.equal(open.length, 103);
+    assert.equal(urls.length, 2);
+    assert.ok(urls[1].endsWith('&page=2'));
   });
 });
 

@@ -62,6 +62,9 @@ export interface IssueApi {
   close(issueNumber: number): Promise<void>;
 }
 
+/** The most pages of open issues read: 10 pages of 100. */
+const MAX_ISSUE_PAGES = 10;
+
 export function restIssueApi({
   apiUrl,
   repository,
@@ -83,11 +86,18 @@ export function restIssueApi({
     },
     async listOpen(label, creator) {
       const by = creator ? `&creator=${encodeURIComponent(creator)}` : '';
-      const list = await request(
-        'GET',
-        `${issues}?state=open&labels=${encodeURIComponent(label)}&per_page=100${by}`,
-      );
-      return Array.isArray(list) ? (list as GitHubIssue[]) : [];
+      const all: GitHubIssue[] = [];
+      // Every page, so other issues with the label cannot push the object's off the first one.
+      for (let page = 1; page <= MAX_ISSUE_PAGES; page++) {
+        const list = await request(
+          'GET',
+          `${issues}?state=open&labels=${encodeURIComponent(label)}&per_page=100${by}${page > 1 ? `&page=${page}` : ''}`,
+        );
+        if (!Array.isArray(list)) break;
+        all.push(...(list as GitHubIssue[]));
+        if (list.length < 100) break;
+      }
+      return all;
     },
     async create(title, body, label) {
       return ((await request('POST', issues, { title, body, labels: [label] })) ?? {}) as GitHubIssue;
