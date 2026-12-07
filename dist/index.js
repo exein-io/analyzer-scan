@@ -33079,6 +33079,8 @@ function issueBody(key, report, build) {
     }
     return `${issueMarker(key)}\n\n${text.replace(/\n*$/, '\n')}\n---\nBuild: ${build}\n`;
 }
+/** The most pages of open issues read: 10 pages of 100. */
+const MAX_ISSUE_PAGES = 10;
 function restIssueApi({ apiUrl, repository, token, fetch: doFetch = fetch, }) {
     const api = apiUrl.replace(/\/+$/, '');
     const issues = `${api}/repos/${repository}/issues`;
@@ -33090,8 +33092,17 @@ function restIssueApi({ apiUrl, repository, token, fetch: doFetch = fetch, }) {
         },
         async listOpen(label, creator) {
             const by = creator ? `&creator=${encodeURIComponent(creator)}` : '';
-            const list = await request('GET', `${issues}?state=open&labels=${encodeURIComponent(label)}&per_page=100${by}`);
-            return Array.isArray(list) ? list : [];
+            const all = [];
+            // Every page, so other issues with the label cannot push the object's off the first one.
+            for (let page = 1; page <= MAX_ISSUE_PAGES; page++) {
+                const list = await request('GET', `${issues}?state=open&labels=${encodeURIComponent(label)}&per_page=100${by}${page > 1 ? `&page=${page}` : ''}`);
+                if (!Array.isArray(list))
+                    break;
+                all.push(...list);
+                if (list.length < 100)
+                    break;
+            }
+            return all;
         },
         async create(title, body, label) {
             return ((await request('POST', issues, { title, body, labels: [label] })) ?? {});
@@ -33292,6 +33303,7 @@ async function pushReports({ url, token, branch, dir, files, subject, body, temp
             log.warning(`Could not reach ${url}: no reports pushed.`);
             return 'not pushed';
         }
+        let lastRefusal = '';
         for (let attempt = 0; attempt < 3; attempt++) {
             if (found === 0) {
                 if ((await run('fetch', '-q', '--depth', '1', 'origin', ref)).code !== 0 ||
@@ -33325,10 +33337,12 @@ async function pushReports({ url, token, branch, dir, files, subject, body, temp
                 log.warning(`Could not commit the reports: ${commit.stderr.trim()}`);
                 return 'not pushed';
             }
-            if ((await run('push', '-q', 'origin', `HEAD:${ref}`)).code === 0) {
+            const push = await run('push', '-q', 'origin', `HEAD:${ref}`);
+            if (push.code === 0) {
                 log.info(`Pushed the reports to ${branch}: ${dir}/`);
                 return 'pushed';
             }
+            lastRefusal = push.stderr.trim();
             // Rejected: another job pushed first or made the branch, or the token may not push. A branch that is still
             // missing was refused.
             found = await lookUp();
@@ -33337,7 +33351,10 @@ async function pushReports({ url, token, branch, dir, files, subject, body, temp
                 return 'not pushed';
             }
         }
-        log.warning(`Could not push the reports to ${branch} in 3 tries.`);
+        // Each try refused, though the branch exists: other jobs that kept pushing first, or a token or a branch rule
+        // that refuses the push.
+        log.warning(`Could not push the reports to ${branch} in 3 tries${lastRefusal ? `: ${lastRefusal}` : ''}. ` +
+            'The token needs the contents: write permission, and a rule on the branch must let it push');
         return 'not pushed';
     }
     finally {
@@ -33436,11 +33453,21 @@ function runUrl(env) {
         ? `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`
         : 'the workflow run';
 }
+/**
+ * A report the gate wrote: the path in its JSON. Only a CLI that has no such field (undefined) falls back to the
+ * input's path; `null` says the CLI did not write it, so a file left there by an earlier run is not taken.
+ */
+function writtenPath(fromCli, input) {
+    return (fromCli === undefined ? input : fromCli) || undefined;
+}
 /** The report.md the gate wrote: the path in its JSON, else the `markdown` input's. Undefined when there is none. */
 function readReport(report, markdown, log) {
-    const file = report['markdown-path'] || (markdown ? external_path_namespaceObject.resolve(markdown) : undefined);
+    const written = writtenPath(report['markdown-path'], markdown);
+    const file = written ? external_path_namespaceObject.resolve(written) : undefined;
     if (!file) {
-        log.warning('The gate wrote no report.md (it needs CLI v1.2.0 or later): the issue gets no report.');
+        log.warning(markdown
+            ? 'The gate could not write report.md (see its log): the issue gets no report.'
+            : 'The gate wrote no report.md (it needs CLI v1.2.0 or later): the issue gets no report.');
         return undefined;
     }
     try {
@@ -33462,8 +33489,8 @@ function reportFiles(report, markdown, junit) {
         report['sbom-path'],
         report['vex-path'],
         report['report-path'],
-        report['junit-path'] || junit,
-        report['markdown-path'] || markdown,
+        writtenPath(report['junit-path'], junit),
+        writtenPath(report['markdown-path'], markdown),
     ]) {
         if (!file)
             continue;
