@@ -33446,6 +33446,15 @@ function scanVersion(target, env, payload) {
         text(env.GITHUB_SHA);
     return { ...(label ? { label } : {}), ...(commit ? { commit } : {}) };
 }
+/**
+ * Whether the run is for a tag: `GITHUB_REF_TYPE`, else a `GITHUB_REF` under `refs/tags/`. Its reports go under
+ * `<object-key>/tags/<label>/`, so a branch named like a tag cannot overwrite a release's evidence.
+ */
+function tagRun(env) {
+    return env.GITHUB_REF_TYPE
+        ? env.GITHUB_REF_TYPE === 'tag'
+        : (env.GITHUB_REF ?? '').startsWith('refs/tags/');
+}
 /** The link to the workflow run, the issue's and the commit's "Build". */
 function runUrl(env) {
     const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID } = env;
@@ -33598,7 +33607,7 @@ function gateOutputs(ctx) {
             url,
             token,
             branch: outputs.reportsBranch,
-            dir: `${pathSegment(key)}/${pathSegment(label ?? commit ?? 'unknown')}`,
+            dir: `${pathSegment(key)}/${tagRun(env) ? 'tags/' : ''}${pathSegment(label ?? commit ?? 'unknown')}`,
             files,
             subject: `Exein Analyzer gate ${verdict}: ${key} ${label ?? `commit ${commit ?? 'unknown'}`}`,
             body: `Scan ${report['scan-id']}, commit ${commit ?? 'unknown'}, run ${runUrl(env)}.`,
