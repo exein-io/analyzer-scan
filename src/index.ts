@@ -1,10 +1,13 @@
 import * as core from '@actions/core';
 import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { spawnCli } from './analyzer.js';
 import { installAnalyzerCli } from './cli.js';
 import { prCommenter, pullRequestHeadSha } from './comment.js';
 import { runMode, type Deps } from './gate.js';
-import { parseInputs, parsePrComment } from './inputs.js';
+import { parseGateOutputs, parseInputs, parsePrComment } from './inputs.js';
+import { defaultMarkdownPath, gateOutputs } from './outputs.js';
 
 function readEventPayload(): unknown {
   const file = process.env.GITHUB_EVENT_PATH;
@@ -37,6 +40,28 @@ async function main() {
             setSecret: core.setSecret,
           })
         : undefined;
+    // The issue, also only from the gate.
+    let outputs: ReturnType<typeof gateOutputs>;
+    if (inputs.mode === 'gate') {
+      const wanted = parseGateOutputs(core.getInput);
+      const markdown = defaultMarkdownPath(
+        inputs,
+        wanted,
+        path.join(process.env.RUNNER_TEMP || os.tmpdir(), `exein-analyzer-gate-${process.pid}`),
+      );
+      if (markdown) {
+        inputs.markdown = markdown;
+      }
+      outputs = gateOutputs({
+        outputs: wanted,
+        payload,
+        env: process.env,
+        getInput: core.getInput,
+        log: core,
+        setSecret: core.setSecret,
+        ...(inputs.markdown ? { markdown: inputs.markdown } : {}),
+      });
+    }
 
     const analyzerPath = installAnalyzerCli(inputs.cliVersion, inputs.apiKey, inputs.apiUrl, core.info);
     const deps: Deps = {
@@ -55,6 +80,7 @@ async function main() {
       now: Date.now,
       setFailed: core.setFailed,
       ...(prComment ? { prComment } : {}),
+      ...(outputs ? { gateOutputs: outputs } : {}),
     };
 
     await runMode(inputs, deps);

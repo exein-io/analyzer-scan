@@ -59,6 +59,12 @@ export interface Deps {
    * with `pr-comment: false`. Never throws: a comment that fails only warns.
    */
   prComment?(key: string, body: string): Promise<void>;
+  /**
+   * Files the gate's issue in the repository, when its input is on. Called with the object's key and the report on
+   * a decision (the CLI's exit 0 or 1), and with no report when the gate came to none, which files nothing.
+   * Never throws: a step that fails only warns.
+   */
+  gateOutputs?(key: string | undefined, report: GateReport | undefined): Promise<void>;
 }
 
 function errorMessage(err: unknown): string {
@@ -291,6 +297,7 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
     await deps.writeSummary(renderSummary(report, undefined, context));
     key ??= report['object-id'];
     await deps.prComment?.(key, renderSummary(report, key, context));
+    await deps.gateOutputs?.(key, report);
     return report;
   } catch (err) {
     // The job summary first: the comment's API calls can take a while, and a job near its own timeout
@@ -299,6 +306,7 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
     if (key) {
       await deps.prComment?.(key, renderErrorSummary(errorMessage(err), link, key));
     }
+    await deps.gateOutputs?.(key, undefined);
     throw err;
   }
 }

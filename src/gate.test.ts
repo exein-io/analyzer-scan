@@ -151,6 +151,8 @@ interface Run {
   comments: { key: string; body: string }[];
   /** The summaries and comments, in the order they were written. */
   writes: ('summary' | 'comment')[];
+  /** The calls of the issue and reports steps: the key, and the decision, or none. */
+  gateOutputs: { key: string | undefined; passed: boolean | undefined }[];
   result?: GateReport | NewScan | ScanStatus;
   error?: Error;
 }
@@ -172,6 +174,7 @@ async function run(
     failed: [],
     comments: [],
     writes: [],
+    gateOutputs: [],
   };
   const cli: CliRunner = async (call) => {
     r.calls.push(call);
@@ -201,6 +204,9 @@ async function run(
     prComment: async (key, body) => {
       r.comments.push({ key, body });
       r.writes.push('comment');
+    },
+    gateOutputs: async (key, report) => {
+      r.gateOutputs.push({ key, passed: report?.passed });
     },
   };
   try {
@@ -588,6 +594,25 @@ describe('gate: true', () => {
     it('passes no --junit when unset', async () => {
       const r = await run(gate());
       assert.ok(!r.calls[1].args.includes('--junit'));
+    });
+  });
+
+  describe('the issue and reports steps', () => {
+    it('get the decision and the object key on a pass and a failure', async () => {
+      const passed = await run(gate());
+      const failed = await run(gate(), { gate: gateFailed(report({ passed: false, failures: ['x'] })) });
+      assert.deepEqual(passed.gateOutputs, [{ key: 'gateway-firmware', passed: true }]);
+      assert.deepEqual(failed.gateOutputs, [{ key: 'gateway-firmware', passed: false }]);
+    });
+
+    it('get no decision on exit 2', async () => {
+      const r = await run(gate(), { gate: noResult('timed out') });
+      assert.deepEqual(r.gateOutputs, [{ key: 'gateway-firmware', passed: undefined }]);
+    });
+
+    it("get the scan's object id with scan-id", async () => {
+      const r = await run(gate({ target: { scanId: SCAN_ID } }));
+      assert.deepEqual(r.gateOutputs, [{ key: OBJECT_ID, passed: true }]);
     });
   });
 

@@ -594,6 +594,50 @@ The gate only updates a comment with its marker that a bot or someone with write
 
 A comment that fails only warns, and never fails the step: a token without `pull-requests: write`, or the read-only token of a pull request from a fork. Only the gate comments. `gate: false`, `gate: status`, and events other than a pull request don't. Set `pr-comment: 'false'` to turn the comment off, and `github-token` to comment with another token. The action also reads `pull_request_target`, but don't run a scan on it: that event runs with the base repository's secrets on code from the pull request.
 
+### An issue when the gate fails
+
+With `issue-on-fail: 'true'`, a gate that fails (the CLI's exit 1) opens an issue titled `Exein Analyzer gate failed: <object-key>` in the repository the workflow runs in, with the gate's [Markdown report](#a-markdown-report) and the run's link as its body, and `issue-label` (`exein-gate` by default) as its label. While that issue is open, the next failure comments on it instead of opening another, and a pass comments with its report and closes it, so each object has at most one open issue; a failure after that opens a new one. The gate finds the issue by the label and a hidden first line, `<!-- exein-analyzer-gate:<object-key> -->`, and reuses only one it can trust: one the token's own user opened. The workflow's `GITHUB_TOKEN` cannot ask GitHub whose it is (GitHub answers 403), so with it the gate reuses an issue a bot, an owner, a member or a collaborator opened, never one an outside contributor opened with the same line. Any other failure to ask files nothing. With `scan-id` or `object-id` instead of `object-key`, the object's id stands in for the key.
+
+The rules are the GitLab template's and the Jenkinsfile's:
+
+- Only a decision files anything. A gate with no decision (exit 2: a timeout, an unreachable Analyzer, a refused upload) files nothing, so a timed-out rerun does not close the issue.
+- Only a run on a protected branch (`GITHUB_REF_PROTECTED`) or a tag files and closes the issue, so a feature branch that passes cannot close the issue the default branch still fails. A `pull_request` or `pull_request_target` event files nothing; the [pull request comment](#pull-request-comment) shows the gate there. Protected branches and tags share the object's issue, so turn `issue-on-fail` on in the workflows that gate releases.
+- In a public repository the issue would show the blocking CVEs to anyone, so the gate files none there unless `public-issues` is `'true'`. GitHub has no confidential issues: in a private repository, anyone with read access sees the issue.
+- GitHub takes at most 65536 characters in an issue, so a longer report is cut to 60000 bytes and says so.
+- An issue that cannot be filed, such as with a token that lacks the permission, is a warning in the log, and the step's result stays the gate's.
+
+The workflow's own token can do it, so you make no token. Grant the job `issues: write`:
+
+```yaml
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: ./build.sh # writes build/firmware.tar.gz
+
+      - uses: exein-io/analyzer-scan@v3
+        with:
+          api-key: ${{ secrets.ANALYZER_API_KEY }}
+          gate: 'true'
+          object-key: gateway-firmware
+          scan-type: linux
+          file-path: build/firmware.tar.gz
+          issue-on-fail: 'true'
+```
+
+The issue's body is the gate's `report.md`. Without the `markdown` input, the gate writes it to a file of its own in the runner's temporary directory (with `--markdown`, which wins over a `[report] markdown` in the config file); with it, the issue takes that file. A CLI older than v1.2.0 writes none, and the issue then says so. `github-token` files the issue with another token, such as a GitHub App's, which then also writes the pull request comment. The token goes only over HTTPS: for a GitHub Enterprise Server served over plain http, set `EXEIN_GATE_ALLOW_HTTP: '1'` in the step's `env`, knowing the token then goes unencrypted. Exein never sees it: the calls go from your runner to GitHub.
+
 ### The version of a scan
 
 A scan can record the version it scanned: a label, a commit and an image digest. The `label`, `commit` and `digest` inputs pass them to `analyzer scan new` as `--label`, `--commit` and `--digest`, each only when set. The flags need Analyzer CLI v1.2.0 or later, the default `cli-version`. An older CLI, such as v1.1.0, refuses them, and the step fails.
@@ -705,7 +749,10 @@ Release gate inputs:
 | `fail-on-new` | no | — | With `base-scan`, [fail on a new CVE](#fail-on-new-cves-against-a-base-scan) at this severity or above that is reachable or unresolved: `critical`, `high`, `medium` or `low`. Empty, the default, compares nothing. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
 | `base-scan` | with `fail-on-new` | — | Id of the scan to compare with, of the same object. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
 | `pr-comment` | no | `true` | On a `pull_request` event, [comment the gate's result](#pull-request-comment) on the pull request, one comment per object, updated on each run. `false` turns it off. Read only by `gate: 'true'` |
-| `github-token` | no | `${{ github.token }}` | Token for the pull request comment. It needs `pull-requests: write` |
+| `github-token` | no | `${{ github.token }}` | Token for the pull request comment, which needs `pull-requests: write`, and for the issue, which needs `issues: write` |
+| `issue-on-fail` | no | `false` | [Open an issue when the gate fails](#an-issue-when-the-gate-fails), or comment on the object's open one; comment on it and close it when the gate passes. Only from a protected branch or a tag, and only in a private repository unless `public-issues` is `'true'`. Read only by `gate: 'true'` |
+| `issue-label` | no | `exein-gate` | The issue's label; the gate finds the open issue by it |
+| `public-issues` | no | `false` | Let `issue-on-fail` file its issue in a public repository too, where it shows the blocking CVEs to anyone |
 
 The gate always downloads the SBOM, VEX and report.
 

@@ -402,16 +402,44 @@ export function parseInputs(getInput: GetInput, defaults: EventDefaults = {}): I
   return { ...common, mode, upload: parseUpload(getInput, mode, defaults) };
 }
 
-/** `pr-comment`: whether the gate comments on the pull request it runs for. On by default. */
-export function parsePrComment(getInput: GetInput): boolean {
-  const raw = getInput('pr-comment').trim();
+/** A `true` or `false` input, in any case; `fallback` when empty. */
+function parseBoolean(getInput: GetInput, name: string, fallback: boolean): boolean {
+  const raw = getInput(name).trim();
   switch (raw.toLowerCase()) {
     case '':
+      return fallback;
     case 'true':
       return true;
     case 'false':
       return false;
     default:
-      throw new Error(`Invalid pr-comment "${raw}". Must be true or false`);
+      throw new Error(`Invalid ${name} "${raw}". Must be true or false`);
   }
+}
+
+/** `pr-comment`: whether the gate comments on the pull request it runs for. On by default. */
+export function parsePrComment(getInput: GetInput): boolean {
+  return parseBoolean(getInput, 'pr-comment', true);
+}
+
+/** The label of the gate's issue when `issue-label` is empty, as in the GitLab template and the Jenkinsfile. */
+export const DEFAULT_ISSUE_LABEL = 'exein-gate';
+
+/** What the gate does with its decision in the repository, each off by default. */
+export interface GateOutputsInputs {
+  /** `issue-on-fail`: open an issue when the gate fails, comment on it, close it when the gate passes. */
+  issueOnFail: boolean;
+  /** `issue-label`: the issue's label, which the gate finds it by. */
+  issueLabel: string;
+  /** `public-issues`: file the issue in a public repository too. */
+  publicIssues: boolean;
+}
+
+/** `issue-on-fail` and the inputs that go with it. Read only by the gate. */
+export function parseGateOutputs(getInput: GetInput): GateOutputsInputs {
+  return {
+    issueOnFail: parseBoolean(getInput, 'issue-on-fail', false),
+    issueLabel: getInput('issue-label').trim() || DEFAULT_ISSUE_LABEL,
+    publicIssues: parseBoolean(getInput, 'public-issues', false),
+  };
 }

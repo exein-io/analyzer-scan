@@ -100,9 +100,23 @@ inputs:
     required: false
     default: 'true'
   github-token:
-    description: 'Token the gate comments on the pull request with. Defaults to the workflow token'
+    description: 'Token the gate comments on the pull request with, and files the issue of issue-on-fail with. Defaults to the workflow token'
     required: false
     default: '${{ github.token }}'
+
+  # Issue when the gate fails
+  issue-on-fail:
+    description: "Gate: when the gate fails, open an issue in this repository with the gate's Markdown report, or comment on the object's open one; when it passes, comment on that issue and close it. Only from a protected branch or a tag, never on a pull request event, and only in a private repository unless public-issues is true. A gate with no decision (CLI exit 2) files nothing. Needs the issues: write permission; an issue that cannot be filed only warns"
+    required: false
+    default: 'false'
+  issue-label:
+    description: 'Gate: the label of the issue of issue-on-fail; the gate finds the open issue by it'
+    required: false
+    default: 'exein-gate'
+  public-issues:
+    description: 'Gate: let issue-on-fail file its issue in a public repository too, where it shows the blocking CVEs to anyone'
+    required: false
+    default: 'false'
 
 outputs:
   scan-id:

@@ -1,0 +1,210 @@
+/**
+ * The gate's issue (`issue-on-fail`): opened when the gate fails, commented on while it stays open, and commented
+ * on and closed when the gate passes, so each object has at most one open issue. The same rules as
+ * `gate_issue_github` of the GitLab template and the Jenkinsfile (ombrello, `clients/analyzer-cli/ci/`).
+ */
+
+import { GitHubApiError, githubRequest } from './comment.js';
+import type { Logger } from './gate.js';
+
+/** GitHub takes at most 65536 characters in an issue: the report is cut to this many bytes, as the shell does. */
+export const MAX_ISSUE_REPORT_BYTES = 60_000;
+
+/**
+ * The hidden first line of the issue of an object. A valid object key or id is written as it is, as the GitLab
+ * template and the Jenkinsfile write it; anything else is percent-encoded, a hyphen before another hyphen too, so
+ * it cannot end the HTML comment.
+ */
+export function issueMarker(key: string): string {
+  const safe = encodeURIComponent(key).replace(/-(?=-)/g, '%2D');
+  return `<!-- exein-analyzer-gate:${safe} -->`;
+}
+
+export function issueTitle(key: string): string {
+  return `Exein Analyzer gate failed: ${key}`;
+}
+
+/** The report's place in the issue when the gate wrote none. */
+export const NO_REPORT = 'The gate wrote no report.md: see the build.';
+
+/**
+ * The issue's body or comment: the marker, the report (cut to `MAX_ISSUE_REPORT_BYTES`), and the build's link.
+ * `report` undefined: the gate wrote no report.
+ */
+export function issueBody(key: string, report: string | undefined, build: string): string {
+  let text = report ?? NO_REPORT;
+  if (Buffer.byteLength(text) > MAX_ISSUE_REPORT_BYTES) {
+    // A character cut in two decodes as U+FFFD, which is dropped.
+    const kept = Buffer.from(text).subarray(0, MAX_ISSUE_REPORT_BYTES).toString('utf8').replace(/�$/, '');
+    text = `${kept}\n\n(cut to fit an issue: report.md has the whole report)`;
+  }
+  return `${issueMarker(key)}\n\n${text.replace(/\n*$/, '\n')}\n---\nBuild: ${build}\n`;
+}
+
+export interface GitHubIssue {
+  number: number;
+  body?: string | null;
+  user?: { login?: string; type?: string } | null;
+  author_association?: string;
+  /** Set when the issue is a pull request: the issues API lists both. */
+  pull_request?: unknown;
+  html_url?: string;
+}
+
+/** The calls the issue needs, so tests replace GitHub's API. */
+export interface IssueApi {
+  /** The login of the token's user. Throws `GitHubApiError`: 403 for an app's installation token. */
+  whoami(): Promise<string | undefined>;
+  /** The open issues with `label`, newest first; only those `creator` opened, when given. */
+  listOpen(label: string, creator?: string): Promise<GitHubIssue[]>;
+  create(title: string, body: string, label: string): Promise<GitHubIssue>;
+  comment(issueNumber: number, body: string): Promise<void>;
+  close(issueNumber: number): Promise<void>;
+}
+
+export function restIssueApi({
+  apiUrl,
+  repository,
+  token,
+  fetch: doFetch = fetch,
+}: {
+  apiUrl: string;
+  repository: string;
+  token: string;
+  fetch?: typeof fetch;
+}): IssueApi {
+  const api = apiUrl.replace(/\/+$/, '');
+  const issues = `${api}/repos/${repository}/issues`;
+  const request = githubRequest(token, doFetch);
+  return {
+    async whoami() {
+      const user = (await request('GET', `${api}/user`)) as { login?: unknown } | undefined;
+      return typeof user?.login === 'string' && user.login ? user.login : undefined;
+    },
+    async listOpen(label, creator) {
+      const by = creator ? `&creator=${encodeURIComponent(creator)}` : '';
+      const list = await request(
+        'GET',
+        `${issues}?state=open&labels=${encodeURIComponent(label)}&per_page=100${by}`,
+      );
+      return Array.isArray(list) ? (list as GitHubIssue[]) : [];
+    },
+    async create(title, body, label) {
+      return ((await request('POST', issues, { title, body, labels: [label] })) ?? {}) as GitHubIssue;
+    },
+    async comment(issueNumber, body) {
+      await request('POST', `${issues}/${issueNumber}/comments`, { body });
+    },
+    async close(issueNumber) {
+      await request('PATCH', `${issues}/${issueNumber}`, { state: 'closed', state_reason: 'completed' });
+    },
+  };
+}
+
+/** The authors an app's installation token trusts, as it cannot ask whose it is: no outside contributor. */
+const TRUSTED_ASSOCIATIONS = ['OWNER', 'MEMBER', 'COLLABORATOR'];
+
+/**
+ * The open issue of the object that the action may reuse: with the marker first, and opened by the token's own
+ * user (`me`). Anyone can paste the marker, and an issue form can set the label. Without `me`, as with an app's
+ * installation token, one a bot, an owner, a member or a collaborator opened.
+ */
+export function findIssue(
+  issues: GitHubIssue[],
+  key: string,
+  me: string | undefined,
+): GitHubIssue | undefined {
+  const marker = issueMarker(key);
+  return issues.find(
+    (i) =>
+      i.pull_request == null &&
+      (i.body ?? '').startsWith(marker) &&
+      (me
+        ? i.user?.login === me
+        : i.user?.type === 'Bot' || TRUSTED_ASSOCIATIONS.includes(i.author_association ?? '')),
+  );
+}
+
+/** Why a call failed, with what the token needs when GitHub refused it. */
+function why(err: unknown, permission: string): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const hint =
+    err instanceof GitHubApiError && [401, 403, 404].includes(err.status)
+      ? `. The token needs the ${permission} permission`
+      : '';
+  return `${message}${hint}`;
+}
+
+export interface FileIssueArgs {
+  key: string;
+  verdict: 'passed' | 'failed';
+  label: string;
+  /** `owner/repo`, for the log. */
+  repository: string;
+  /** The issue's body or comment, from `issueBody`. */
+  body: string;
+  log: Logger;
+}
+
+/**
+ * Failed: comments on the open issue of the object, or opens one. Passed: comments on that issue and closes it.
+ * Each call that fails only warns.
+ */
+export async function fileIssue(
+  api: IssueApi,
+  { key, verdict, label, repository, body, log }: FileIssueArgs,
+) {
+  let me: string | undefined;
+  try {
+    me = await api.whoami();
+    if (!me) {
+      log.warning('GitHub did not say whose the token is (/user named no login): no issue.');
+      return;
+    }
+  } catch (err) {
+    if (!(err instanceof GitHubApiError && err.status === 403)) {
+      log.warning(`GitHub did not say whose the token is: ${why(err, 'issues: write')}. No issue.`);
+      return;
+    }
+    log.info(
+      "The token cannot say whose it is, as an app's installation token such as the workflow's GITHUB_TOKEN: " +
+        'an issue a bot, an owner, a member or a collaborator opened is reused.',
+    );
+  }
+  let open: GitHubIssue[];
+  try {
+    // By the creator too when known, so others' issues with the label cannot push the object's off the page.
+    open = await api.listOpen(label, me);
+  } catch (err) {
+    log.warning(`Could not list the issues of ${repository}: ${why(err, 'issues: write')}. No issue.`);
+    return;
+  }
+  const issue = findIssue(open, key, me);
+  if (issue) {
+    try {
+      await api.comment(issue.number, body);
+      log.info(`Commented on issue #${issue.number} of ${repository}.`);
+    } catch (err) {
+      log.warning(
+        `Could not comment on issue #${issue.number} of ${repository}: ${why(err, 'issues: write')}`,
+      );
+    }
+    if (verdict === 'passed') {
+      try {
+        await api.close(issue.number);
+        log.info(`The gate passed: closed issue #${issue.number} of ${repository}.`);
+      } catch (err) {
+        log.warning(`Could not close issue #${issue.number} of ${repository}: ${why(err, 'issues: write')}`);
+      }
+    }
+  } else if (verdict === 'passed') {
+    log.info(`The gate passed, and ${repository} has no open issue of it.`);
+  } else {
+    try {
+      const made = await api.create(issueTitle(key), body, label);
+      log.info(`Opened ${made.html_url ?? `issue #${made.number} of ${repository}`}`);
+    } catch (err) {
+      log.warning(`Could not open an issue in ${repository}: ${why(err, 'issues: write')}`);
+    }
+  }
+}

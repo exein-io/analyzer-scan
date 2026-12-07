@@ -133,17 +133,12 @@ const MAX_PAGES = 100;
 /** How long one request to GitHub may take, so an API that hangs does not hold the step. */
 const REQUEST_TIMEOUT_MS = 30_000;
 
-/** GitHub's REST API for issue comments, by `fetch`, so the action needs no client library. */
-export function restCommentApi({
-  apiUrl,
-  repository,
-  token,
-  fetch: doFetch = fetch,
-}: RestApiOptions): CommentApi {
-  const repo = `${apiUrl.replace(/\/+$/, '')}/repos/${repository}`;
-  const base = `${repo}/issues`;
-  const pulls = `${repo}/pulls`;
-  const request = async (method: string, url: string, body?: unknown): Promise<unknown> => {
+/** One call to GitHub's REST API; the JSON it answers, if any. A status other than 2xx throws `GitHubApiError`. */
+export type GitHubRequest = (method: string, url: string, body?: unknown) => Promise<unknown>;
+
+/** GitHub's REST API by `fetch`, with the token in a header, so the action needs no client library. */
+export function githubRequest(token: string, doFetch: typeof fetch = fetch): GitHubRequest {
+  return async (method, url, body) => {
     const res = await doFetch(url, {
       method,
       headers: {
@@ -163,8 +158,21 @@ export function restCommentApi({
         `${method} ${url} answered ${res.status}${text ? `: ${text}` : ''}`,
       );
     }
-    return method === 'GET' ? res.json() : undefined;
+    return method === 'GET' ? res.json() : res.json().catch(() => undefined);
   };
+}
+
+/** GitHub's REST API for issue comments. */
+export function restCommentApi({
+  apiUrl,
+  repository,
+  token,
+  fetch: doFetch = fetch,
+}: RestApiOptions): CommentApi {
+  const repo = `${apiUrl.replace(/\/+$/, '')}/repos/${repository}`;
+  const base = `${repo}/issues`;
+  const pulls = `${repo}/pulls`;
+  const request = githubRequest(token, doFetch);
   return {
     async listComments(issueNumber) {
       const all: IssueComment[] = [];
