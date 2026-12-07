@@ -32006,6 +32006,10 @@ function parseInputs(getInput, defaults = {}) {
         if (junit) {
             gate.junit = junit;
         }
+        const markdown = getInput('markdown').trim();
+        if (markdown) {
+            gate.markdown = markdown;
+        }
         const byKey = getInput('object-key') && !getInput('file-path') && !getInput('scan-type');
         if (!byKey && getInput('find-timeout')) {
             throw new Error('find-timeout goes with the gate of the latest scan of object-key: without file-path, scan-type and scan-id');
@@ -32031,18 +32035,38 @@ function parseInputs(getInput, defaults = {}) {
     }
     return { ...common, mode, upload: parseUpload(getInput, mode, defaults) };
 }
-/** `pr-comment`: whether the gate comments on the pull request it runs for. On by default. */
-function parsePrComment(getInput) {
-    const raw = getInput('pr-comment').trim();
+/** A `true` or `false` input, in any case; `fallback` when empty. */
+function parseBoolean(getInput, name, fallback) {
+    const raw = getInput(name).trim();
     switch (raw.toLowerCase()) {
         case '':
+            return fallback;
         case 'true':
             return true;
         case 'false':
             return false;
         default:
-            throw new Error(`Invalid pr-comment "${raw}". Must be true or false`);
+            throw new Error(`Invalid ${name} "${raw}". Must be true or false`);
     }
+}
+/** `pr-comment`: whether the gate comments on the pull request it runs for. On by default. */
+function parsePrComment(getInput) {
+    return parseBoolean(getInput, 'pr-comment', true);
+}
+/** The label of the gate's issue when `issue-label` is empty, as in the GitLab template and the Jenkinsfile. */
+const DEFAULT_ISSUE_LABEL = 'exein-gate';
+/** The branch `commit-reports` pushes to when `reports-branch` is empty. */
+const DEFAULT_REPORTS_BRANCH = 'exein-reports';
+/** `issue-on-fail`, `commit-reports` and the inputs that go with them. Read only by the gate. */
+function parseGateOutputs(getInput) {
+    return {
+        issueOnFail: parseBoolean(getInput, 'issue-on-fail', false),
+        issueLabel: getInput('issue-label').trim() || DEFAULT_ISSUE_LABEL,
+        publicIssues: parseBoolean(getInput, 'public-issues', false),
+        commitReports: parseBoolean(getInput, 'commit-reports', false),
+        reportsBranch: getInput('reports-branch').trim() || DEFAULT_REPORTS_BRANCH,
+        publicReports: parseBoolean(getInput, 'public-reports', false),
+    };
 }
 
 ;// CONCATENATED MODULE: ./src/analyzer.ts
@@ -32275,7 +32299,7 @@ function targetArgs(target) {
         ...(target.findTimeoutSeconds !== undefined ? ['--find-timeout', `${target.findTimeoutSeconds}s`] : []),
     ];
 }
-function scanGateArgs({ target, failOn, config, comparison, junit, timeoutSeconds, outDir, }) {
+function scanGateArgs({ target, failOn, config, comparison, junit, markdown, timeoutSeconds, outDir, }) {
     return [
         'scan',
         'gate',
@@ -32287,6 +32311,7 @@ function scanGateArgs({ target, failOn, config, comparison, junit, timeoutSecond
         ...(outDir ? ['--out-dir', outDir] : []),
         ...(comparison ? ['--fail-on-new', comparison.failOnNew, '--base-scan', comparison.baseScan] : []),
         ...(junit ? ['--junit', external_path_namespaceObject.resolve(junit)] : []),
+        ...(markdown ? ['--markdown', external_path_namespaceObject.resolve(markdown)] : []),
     ];
 }
 /**
@@ -32452,12 +32477,9 @@ async function upsertComment(api, issueNumber, key, body, sha) {
 const MAX_PAGES = 100;
 /** How long one request to GitHub may take, so an API that hangs does not hold the step. */
 const REQUEST_TIMEOUT_MS = 30_000;
-/** GitHub's REST API for issue comments, by `fetch`, so the action needs no client library. */
-function restCommentApi({ apiUrl, repository, token, fetch: doFetch = fetch, }) {
-    const repo = `${apiUrl.replace(/\/+$/, '')}/repos/${repository}`;
-    const base = `${repo}/issues`;
-    const pulls = `${repo}/pulls`;
-    const request = async (method, url, body) => {
+/** GitHub's REST API by `fetch`, with the token in a header, so the action needs no client library. */
+function githubRequest(token, doFetch = fetch) {
+    return async (method, url, body) => {
         const res = await doFetch(url, {
             method,
             headers: {
@@ -32474,8 +32496,15 @@ function restCommentApi({ apiUrl, repository, token, fetch: doFetch = fetch, }) 
             const text = (await res.text().catch(() => '')).slice(0, 300);
             throw new GitHubApiError(res.status, `${method} ${url} answered ${res.status}${text ? `: ${text}` : ''}`);
         }
-        return method === 'GET' ? res.json() : undefined;
+        return method === 'GET' ? res.json() : res.json().catch(() => undefined);
     };
+}
+/** GitHub's REST API for issue comments. */
+function restCommentApi({ apiUrl, repository, token, fetch: doFetch = fetch, }) {
+    const repo = `${apiUrl.replace(/\/+$/, '')}/repos/${repository}`;
+    const base = `${repo}/issues`;
+    const pulls = `${repo}/pulls`;
+    const request = githubRequest(token, doFetch);
     return {
         async listComments(issueNumber) {
             const all = [];
@@ -32725,6 +32754,7 @@ async function runGate(inputs, deps) {
             ...gateConfig,
             ...(inputs.comparison ? { comparison: inputs.comparison } : {}),
             ...(inputs.junit ? { junit: inputs.junit } : {}),
+            ...(inputs.markdown ? { markdown: inputs.markdown } : {}),
             ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
         });
         deps.setOutput('scan-id', report['scan-id']);
@@ -32767,6 +32797,7 @@ async function runGate(inputs, deps) {
         await deps.writeSummary(renderSummary(report, undefined, context));
         key ??= report['object-id'];
         await deps.prComment?.(key, renderSummary(report, key, context));
+        await deps.gateOutputs?.(key, report);
         return report;
     }
     catch (err) {
@@ -32776,6 +32807,7 @@ async function runGate(inputs, deps) {
         if (key) {
             await deps.prComment?.(key, renderErrorSummary(errorMessage(err), link, key));
         }
+        await deps.gateOutputs?.(key, undefined);
         throw err;
     }
 }
@@ -33011,7 +33043,571 @@ function renderErrorSummary(message, link, object) {
     ].join('\n');
 }
 
+;// CONCATENATED MODULE: ./src/issue.ts
+/**
+ * The gate's issue (`issue-on-fail`): opened when the gate fails, commented on while it stays open, and commented
+ * on and closed when the gate passes, so each object has at most one open issue. The same rules as
+ * `gate_issue_github` of the GitLab template and the Jenkinsfile (ombrello, `clients/analyzer-cli/ci/`).
+ */
+
+/** GitHub takes at most 65536 characters in an issue: the report is cut to this many bytes, as the shell does. */
+const MAX_ISSUE_REPORT_BYTES = 60_000;
+/**
+ * The hidden first line of the issue of an object. A valid object key or id is written as it is, as the GitLab
+ * template and the Jenkinsfile write it; anything else is percent-encoded, a hyphen before another hyphen too, so
+ * it cannot end the HTML comment.
+ */
+function issueMarker(key) {
+    const safe = encodeURIComponent(key).replace(/-(?=-)/g, '%2D');
+    return `<!-- exein-analyzer-gate:${safe} -->`;
+}
+function issueTitle(key) {
+    return `Exein Analyzer gate failed: ${key}`;
+}
+/** The report's place in the issue when the gate wrote none. */
+const NO_REPORT = 'The gate wrote no report.md: see the build.';
+/**
+ * The issue's body or comment: the marker, the report (cut to `MAX_ISSUE_REPORT_BYTES`), and the build's link.
+ * `report` undefined: the gate wrote no report.
+ */
+function issueBody(key, report, build) {
+    let text = report ?? NO_REPORT;
+    if (Buffer.byteLength(text) > MAX_ISSUE_REPORT_BYTES) {
+        // A character cut in two decodes as U+FFFD, which is dropped.
+        const kept = Buffer.from(text).subarray(0, MAX_ISSUE_REPORT_BYTES).toString('utf8').replace(/�$/, '');
+        text = `${kept}\n\n(cut to fit an issue: report.md has the whole report)`;
+    }
+    return `${issueMarker(key)}\n\n${text.replace(/\n*$/, '\n')}\n---\nBuild: ${build}\n`;
+}
+function restIssueApi({ apiUrl, repository, token, fetch: doFetch = fetch, }) {
+    const api = apiUrl.replace(/\/+$/, '');
+    const issues = `${api}/repos/${repository}/issues`;
+    const request = githubRequest(token, doFetch);
+    return {
+        async whoami() {
+            const user = (await request('GET', `${api}/user`));
+            return typeof user?.login === 'string' && user.login ? user.login : undefined;
+        },
+        async listOpen(label, creator) {
+            const by = creator ? `&creator=${encodeURIComponent(creator)}` : '';
+            const list = await request('GET', `${issues}?state=open&labels=${encodeURIComponent(label)}&per_page=100${by}`);
+            return Array.isArray(list) ? list : [];
+        },
+        async create(title, body, label) {
+            return ((await request('POST', issues, { title, body, labels: [label] })) ?? {});
+        },
+        async comment(issueNumber, body) {
+            await request('POST', `${issues}/${issueNumber}/comments`, { body });
+        },
+        async close(issueNumber) {
+            await request('PATCH', `${issues}/${issueNumber}`, { state: 'closed', state_reason: 'completed' });
+        },
+    };
+}
+/** The authors an app's installation token trusts, as it cannot ask whose it is: no outside contributor. */
+const issue_TRUSTED_ASSOCIATIONS = ['OWNER', 'MEMBER', 'COLLABORATOR'];
+/**
+ * The open issue of the object that the action may reuse: with the marker first, and opened by the token's own
+ * user (`me`). Anyone can paste the marker, and an issue form can set the label. Without `me`, as with an app's
+ * installation token, one a bot, an owner, a member or a collaborator opened.
+ */
+function findIssue(issues, key, me) {
+    const marker = issueMarker(key);
+    return issues.find((i) => i.pull_request == null &&
+        (i.body ?? '').startsWith(marker) &&
+        (me
+            ? i.user?.login === me
+            : i.user?.type === 'Bot' || issue_TRUSTED_ASSOCIATIONS.includes(i.author_association ?? '')));
+}
+/** Why a call failed, with what the token needs when GitHub refused it. */
+function why(err, permission) {
+    const message = err instanceof Error ? err.message : String(err);
+    const hint = err instanceof GitHubApiError && [401, 403, 404].includes(err.status)
+        ? `. The token needs the ${permission} permission`
+        : '';
+    return `${message}${hint}`;
+}
+/**
+ * Failed: comments on the open issue of the object, or opens one. Passed: comments on that issue and closes it.
+ * Each call that fails only warns.
+ */
+async function fileIssue(api, { key, verdict, label, repository, body, log }) {
+    let me;
+    try {
+        me = await api.whoami();
+        if (!me) {
+            log.warning('GitHub did not say whose the token is (/user named no login): no issue.');
+            return;
+        }
+    }
+    catch (err) {
+        if (!(err instanceof GitHubApiError && err.status === 403)) {
+            log.warning(`GitHub did not say whose the token is: ${why(err, 'issues: write')}. No issue.`);
+            return;
+        }
+        log.info("The token cannot say whose it is, as an app's installation token such as the workflow's GITHUB_TOKEN: " +
+            'an issue a bot, an owner, a member or a collaborator opened is reused.');
+    }
+    let open;
+    try {
+        // By the creator too when known, so others' issues with the label cannot push the object's off the page.
+        open = await api.listOpen(label, me);
+    }
+    catch (err) {
+        log.warning(`Could not list the issues of ${repository}: ${why(err, 'issues: write')}. No issue.`);
+        return;
+    }
+    const issue = findIssue(open, key, me);
+    if (issue) {
+        try {
+            await api.comment(issue.number, body);
+            log.info(`Commented on issue #${issue.number} of ${repository}.`);
+        }
+        catch (err) {
+            log.warning(`Could not comment on issue #${issue.number} of ${repository}: ${why(err, 'issues: write')}`);
+        }
+        if (verdict === 'passed') {
+            try {
+                await api.close(issue.number);
+                log.info(`The gate passed: closed issue #${issue.number} of ${repository}.`);
+            }
+            catch (err) {
+                log.warning(`Could not close issue #${issue.number} of ${repository}: ${why(err, 'issues: write')}`);
+            }
+        }
+    }
+    else if (verdict === 'passed') {
+        log.info(`The gate passed, and ${repository} has no open issue of it.`);
+    }
+    else {
+        try {
+            const made = await api.create(issueTitle(key), body, label);
+            log.info(`Opened ${made.html_url ?? `issue #${made.number} of ${repository}`}`);
+        }
+        catch (err) {
+            log.warning(`Could not open an issue in ${repository}: ${why(err, 'issues: write')}`);
+        }
+    }
+}
+
+;// CONCATENATED MODULE: ./src/reports.ts
+/**
+ * The gate's reports in the repository (`commit-reports`): the files of a decision committed to a branch of
+ * their own under `<object-key>/<label>/`. The same rules as `gate_reports_push` of the GitLab template and the
+ * Jenkinsfile (ombrello, `clients/analyzer-cli/ci/`).
+ */
+
+
+
+/**
+ * A path segment from a label, a commit or a key: characters other than letters, digits, `.`, `_` and `-` (each
+ * byte of one, as `tr` counts them) become `_`, no leading dot, and at most 200 bytes, as a file name takes 255
+ * and a label 256.
+ */
+function pathSegment(s) {
+    const safe = Array.from(Buffer.from(s, 'utf8'), (b) => {
+        const c = String.fromCharCode(b);
+        return /[A-Za-z0-9._-]/.test(c) ? c : '_';
+    })
+        .join('')
+        .slice(0, 200);
+    return safe.startsWith('.') ? `_${safe}` : safe;
+}
+/** How long one git command may take, so a host that hangs does not hold the step. */
+const GIT_TIMEOUT_MS = 5 * 60_000;
+const spawnGit = (args, cwd, env) => new Promise((resolve) => {
+    const child = (0,external_child_process_namespaceObject.spawn)('git', args, {
+        cwd,
+        env: { ...process.env, ...env },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: GIT_TIMEOUT_MS,
+    });
+    const out = [];
+    const err = [];
+    child.stdout.on('data', (d) => out.push(d));
+    child.stderr.on('data', (d) => err.push(d));
+    child.on('error', (e) => resolve({ code: -1, stdout: '', stderr: e.message }));
+    child.on('close', (code) => resolve({
+        code: code ?? -1,
+        stdout: Buffer.concat(out).toString('utf8'),
+        stderr: Buffer.concat(err).toString('utf8'),
+    }));
+});
+/**
+ * The git configuration that sends the token to the remote's host, as `actions/checkout` does: an
+ * `http.<origin>/.extraheader` given by environment (`GIT_CONFIG_COUNT`), so the token is neither in the remote's
+ * URL nor on a command line. None for a remote that is not http(s).
+ */
+function gitAuthEnv(url, token) {
+    let origin;
+    try {
+        const u = new URL(url);
+        if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+            return {};
+        }
+        origin = u.origin;
+    }
+    catch {
+        return {};
+    }
+    return {
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: `http.${origin}/.extraheader`,
+        GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basicAuth(token)}`,
+    };
+}
+/** The Basic credentials of a token, as GitHub takes them for git over https; also a secret to mask. */
+function basicAuth(token) {
+    return Buffer.from(`x-access-token:${token}`).toString('base64');
+}
+/**
+ * Commits `files` as `dir/` on `branch`, in a clone of its own, so the workspace's checkout is untouched. A
+ * branch that does not exist starts as an orphan, with no workflow of the repository. A push another job beat is
+ * redone on the new tip, three times at most. Each failure only warns.
+ */
+async function pushReports({ url, token, branch, dir, files, subject, body, tempDir, log, git = spawnGit, }) {
+    external_fs_namespaceObject.mkdirSync(tempDir, { recursive: true });
+    const clone = external_fs_namespaceObject.mkdtempSync(external_path_namespaceObject.join(tempDir, 'exein-reports-'));
+    const env = { GIT_TERMINAL_PROMPT: '0', ...gitAuthEnv(url, token) };
+    const run = (...args) => git(args, clone, env);
+    const ref = `refs/heads/${branch}`;
+    // The whole ref: a bare name also matches team/<branch>.
+    const lookUp = async () => (await run('ls-remote', '--exit-code', 'origin', ref)).code;
+    try {
+        await run('init', '-q');
+        // The clone's own config, which a local transport's receive-pack does not inherit: no hooks, no signing, no
+        // credential helper of the runner's (the empty value drops them), and the gate as the author.
+        for (const [key, value] of [
+            ['core.hooksPath', '/dev/null'],
+            ['commit.gpgsign', 'false'],
+            ['credential.helper', ''],
+            ['user.name', 'Exein Analyzer gate'],
+            ['user.email', 'analyzer-gate@users.noreply.invalid'],
+        ]) {
+            await run('config', key, value);
+        }
+        await run('remote', 'add', 'origin', url);
+        let found = await lookUp();
+        if (found !== 0 && found !== 2) {
+            log.warning(`Could not reach ${url}: no reports pushed.`);
+            return 'not pushed';
+        }
+        for (let attempt = 0; attempt < 3; attempt++) {
+            if (found === 0) {
+                if ((await run('fetch', '-q', '--depth', '1', 'origin', ref)).code !== 0 ||
+                    (await run('checkout', '-q', '-f', '-B', branch, 'FETCH_HEAD')).code !== 0) {
+                    log.warning(`Could not fetch ${branch} from ${url}: no reports pushed.`);
+                    return 'not pushed';
+                }
+            }
+            else {
+                await run('checkout', '-q', '--orphan', branch);
+            }
+            const target = external_path_namespaceObject.join(clone, dir);
+            external_fs_namespaceObject.rmSync(target, { recursive: true, force: true });
+            external_fs_namespaceObject.mkdirSync(target, { recursive: true });
+            for (const file of files) {
+                const to = external_path_namespaceObject.join(target, file.name);
+                if ('content' in file) {
+                    external_fs_namespaceObject.writeFileSync(to, file.content);
+                }
+                else {
+                    external_fs_namespaceObject.copyFileSync(file.source, to);
+                }
+            }
+            await run('add', '-A', '--', dir);
+            if ((await run('diff', '--cached', '--quiet')).code === 0) {
+                log.info(`The reports in ${dir} on ${branch} are unchanged.`);
+                return 'unchanged';
+            }
+            const commit = await run('commit', '-q', '-m', `${subject} [skip ci]`, '-m', body);
+            if (commit.code !== 0) {
+                log.warning(`Could not commit the reports: ${commit.stderr.trim()}`);
+                return 'not pushed';
+            }
+            if ((await run('push', '-q', 'origin', `HEAD:${ref}`)).code === 0) {
+                log.info(`Pushed the reports to ${branch}: ${dir}/`);
+                return 'pushed';
+            }
+            // Rejected: another job pushed first or made the branch, or the token may not push. A branch that is still
+            // missing was refused.
+            found = await lookUp();
+            if (found !== 0) {
+                log.warning(`Could not push the reports to ${branch}: the push was refused. The token needs the contents: write permission`);
+                return 'not pushed';
+            }
+        }
+        log.warning(`Could not push the reports to ${branch} in 3 tries.`);
+        return 'not pushed';
+    }
+    finally {
+        external_fs_namespaceObject.rmSync(clone, { recursive: true, force: true });
+    }
+}
+
+;// CONCATENATED MODULE: ./src/outputs.ts
+/**
+ * What the gate does with its decision in the repository, each off by default: the issue (`issue-on-fail`) and
+ * the reports commit (`commit-reports`). Only a decision (the CLI's exit 0 or 1) files anything, and each step that fails only warns: nothing here changes
+ * the gate's result or the step's. The same rules as the GitLab template and the Jenkinsfile (ombrello,
+ * `clients/analyzer-cli/ci/`), so the docs describe all three alike.
+ */
+
+
+
+
+
+
+/** Whether any step that needs the decision's report is on. */
+function anyOn(outputs) {
+    return outputs.issueOnFail || outputs.commitReports;
+}
+/**
+ * Where the gate writes its Markdown report for the issue and the reports commit when the `markdown` input is empty: a file of its own
+ * under `tempDir`. Undefined when the input is set, when no step needs it, or for a CLI older than v1.2.0, which
+ * refuses `--markdown`: the issue then says the gate wrote no report, and the commit has none.
+ */
+function defaultMarkdownPath(inputs, outputs, tempDir) {
+    if (inputs.markdown || !anyOn(outputs) || readsNoConfigFile(inputs.cliVersion)) {
+        return undefined;
+    }
+    return external_path_namespaceObject.join(tempDir, 'report.md');
+}
+/**
+ * Whether `url` may carry the token: https, or plain http with `EXEIN_GATE_ALLOW_HTTP=1` in the step's
+ * environment, as the GitLab template and the Jenkinsfile allow.
+ */
+function tokenMayGo(url, env) {
+    return /^https:\/\//i.test(url) || (/^http:\/\//i.test(url) && env.EXEIN_GATE_ALLOW_HTTP === '1');
+}
+function httpsWarning(url, skipped) {
+    return `${url} is not an https URL, and the token would go there unencrypted (EXEIN_GATE_ALLOW_HTTP=1 allows http): ${skipped}.`;
+}
+/**
+ * Whether the repository is private: from the event payload's `repository`, else GitHub's API. Undefined when
+ * neither says.
+ */
+async function repositoryIsPrivate(payload, read) {
+    const fromPayload = payload
+        ?.repository;
+    if (typeof fromPayload?.private === 'boolean') {
+        return fromPayload.private;
+    }
+    if (typeof fromPayload?.visibility === 'string') {
+        return fromPayload.visibility !== 'public';
+    }
+    try {
+        const repo = (await read());
+        return typeof repo?.private === 'boolean' ? repo.private : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+/** The GitHub events of a pull request, on which the CLI takes the label and commit from the pull request's head. */
+const PULL_REQUEST_EVENTS = [
+    'pull_request',
+    'pull_request_target',
+    'pull_request_review',
+    'pull_request_review_comment',
+];
+/**
+ * The label and the commit the scan records, as the CLI takes them when the inputs set none: the pull request's
+ * head branch and commit on a pull request event, else `GITHUB_REF_NAME` and `GITHUB_SHA`. With `scan-id`, the
+ * run's, which may not be the scan's.
+ */
+function scanVersion(target, env, payload) {
+    const head = payload
+        ?.pull_request?.head;
+    const onPullRequest = PULL_REQUEST_EVENTS.includes(env.GITHUB_EVENT_NAME ?? '');
+    const text = (v) => (typeof v === 'string' && v ? v : undefined);
+    const label = text(target.label) ??
+        (onPullRequest ? (text(head?.ref) ?? text(env.GITHUB_HEAD_REF)) : text(env.GITHUB_REF_NAME));
+    const commit = text(target.commit) ??
+        text(target.defaultCommit) ??
+        (onPullRequest ? text(head?.sha) : undefined) ??
+        text(env.GITHUB_SHA);
+    return { ...(label ? { label } : {}), ...(commit ? { commit } : {}) };
+}
+/** The link to the workflow run, the issue's and the commit's "Build". */
+function runUrl(env) {
+    const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID } = env;
+    return GITHUB_SERVER_URL && GITHUB_REPOSITORY && GITHUB_RUN_ID
+        ? `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`
+        : 'the workflow run';
+}
+/** The report.md the gate wrote: the path in its JSON, else the `markdown` input's. Undefined when there is none. */
+function readReport(report, markdown, log) {
+    const file = report['markdown-path'] || (markdown ? external_path_namespaceObject.resolve(markdown) : undefined);
+    if (!file) {
+        log.warning('The gate wrote no report.md (it needs CLI v1.2.0 or later): the issue gets no report.');
+        return undefined;
+    }
+    try {
+        return external_fs_namespaceObject.readFileSync(file, 'utf8');
+    }
+    catch {
+        log.warning(`${file} is missing: the issue gets no report.`);
+        return undefined;
+    }
+}
+/**
+ * The files of the decision, as the GitLab template keeps them in its out-dir: `scan.json` (the scan's id, object
+ * id and link), the SBOM, the VEX, the PDF report, the JUnit and the Markdown report, each that exists.
+ */
+function reportFiles(report, markdown, junit) {
+    const scan = { id: report['scan-id'], 'object-id': report['object-id'], url: report.url };
+    const files = [{ name: 'scan.json', content: `${JSON.stringify(scan, null, 2)}\n` }];
+    for (const file of [
+        report['sbom-path'],
+        report['vex-path'],
+        report['report-path'],
+        report['junit-path'] || junit,
+        report['markdown-path'] || markdown,
+    ]) {
+        if (!file)
+            continue;
+        const source = external_path_namespaceObject.resolve(file);
+        try {
+            if (external_fs_namespaceObject.statSync(source).isFile()) {
+                files.push({ name: external_path_namespaceObject.basename(source), source });
+            }
+        }
+        catch {
+            // Not written: a missing PDF report, or no --junit.
+        }
+    }
+    return files;
+}
+/** The steps of `ctx.outputs` that are on, for `Deps.gateOutputs`; undefined when none is. */
+function gateOutputs(ctx) {
+    const { outputs, env, log } = ctx;
+    if (!anyOn(outputs)) {
+        return undefined;
+    }
+    const token = ctx.getInput('github-token');
+    if (token) {
+        ctx.setSecret(token);
+    }
+    const repository = env.GITHUB_REPOSITORY ?? '';
+    const apiUrl = (env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
+    let isPrivate;
+    const privateRepo = () => (isPrivate ??= repositoryIsPrivate(ctx.payload, async () => {
+        if (!tokenMayGo(apiUrl, env)) {
+            throw new Error(httpsWarning(apiUrl, 'not asked'));
+        }
+        return githubRequest(token, ctx.fetch)('GET', `${apiUrl}/repos/${repository}`);
+    }));
+    async function issueStep(key, report) {
+        const event = env.GITHUB_EVENT_NAME ?? '';
+        if (event.startsWith('pull_request')) {
+            log.info("A pull request event: no issue (the pull request comment shows the gate), so a branch cannot close the object's issue.");
+            return;
+        }
+        if (env.GITHUB_REF_TYPE !== 'tag' && env.GITHUB_REF_PROTECTED !== 'true') {
+            log.info(`${env.GITHUB_REF_NAME || 'The ref'} is not a protected branch or a tag: no issue, so a feature branch cannot close the issue a release branch still fails.`);
+            return;
+        }
+        if (!token) {
+            log.warning('issue-on-fail is on and github-token is empty: no issue.');
+            return;
+        }
+        if (!repository) {
+            log.warning('No GITHUB_REPOSITORY: no issue.');
+            return;
+        }
+        if (!tokenMayGo(apiUrl, env)) {
+            log.warning(httpsWarning(apiUrl, 'no issue'));
+            return;
+        }
+        const visible = await privateRepo();
+        if (visible === undefined) {
+            log.warning(`Could not read ${repository}: no issue.`);
+            return;
+        }
+        if (!visible && !outputs.publicIssues) {
+            log.warning(`${repository} is public, and its issue would show the blocking CVEs to anyone (public-issues: true allows it): no issue.`);
+            return;
+        }
+        const body = issueBody(key, readReport(report, ctx.markdown, log), runUrl(env));
+        const api = ctx.issueApi ?? restIssueApi({ apiUrl, repository, token, ...(ctx.fetch ? { fetch: ctx.fetch } : {}) });
+        await fileIssue(api, {
+            key,
+            verdict: report.passed ? 'passed' : 'failed',
+            label: outputs.issueLabel,
+            repository,
+            body,
+            log,
+        });
+    }
+    async function reportsStep(key, report) {
+        if (!token) {
+            log.warning('commit-reports is on and github-token is empty: no reports pushed.');
+            return;
+        }
+        if (!repository) {
+            log.warning('No GITHUB_REPOSITORY: no reports pushed.');
+            return;
+        }
+        const visible = await privateRepo();
+        if (visible === undefined) {
+            log.warning(`Could not read ${repository}: no reports pushed.`);
+            return;
+        }
+        if (!visible && !outputs.publicReports) {
+            log.warning(`${repository} is public, and its reports branch would show the blocking CVEs, the SBOM and the VEX to anyone (public-reports: true allows it): no reports pushed.`);
+            return;
+        }
+        const url = `${(env.GITHUB_SERVER_URL || 'https://github.com').replace(/\/+$/, '')}/${repository}.git`;
+        if (!tokenMayGo(url, env)) {
+            log.warning(httpsWarning(url, 'no reports pushed'));
+            return;
+        }
+        ctx.setSecret(basicAuth(token));
+        const verdict = report.passed ? 'passed' : 'failed';
+        const { label, commit } = ctx.version;
+        const files = reportFiles(report, ctx.markdown, ctx.junit);
+        await pushReports({
+            url,
+            token,
+            branch: outputs.reportsBranch,
+            dir: `${pathSegment(key)}/${pathSegment(label ?? commit ?? 'unknown')}`,
+            files,
+            subject: `Exein Analyzer gate ${verdict}: ${key} ${label ?? `commit ${commit ?? 'unknown'}`}`,
+            body: `Scan ${report['scan-id']}, commit ${commit ?? 'unknown'}, run ${runUrl(env)}.`,
+            tempDir: ctx.tempDir,
+            log,
+            ...(ctx.git ? { git: ctx.git } : {}),
+        });
+    }
+    return async (key, report) => {
+        if (!report || key === undefined) {
+            log.info('The gate came to no decision: no issue, no reports pushed.');
+            return;
+        }
+        if (outputs.issueOnFail) {
+            try {
+                await issueStep(key, report);
+            }
+            catch (err) {
+                log.warning(`The issue failed: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
+        if (outputs.commitReports) {
+            try {
+                await reportsStep(key, report);
+            }
+            catch (err) {
+                log.warning(`The reports commit failed: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
+    };
+}
+
 ;// CONCATENATED MODULE: ./src/index.ts
+
+
+
 
 
 
@@ -33049,6 +33645,28 @@ async function main() {
                 setSecret: setSecret,
             })
             : undefined;
+        // The issue and the reports commit, also only from the gate.
+        let outputs;
+        if (inputs.mode === 'gate') {
+            const wanted = parseGateOutputs(getInput);
+            const tempDir = external_path_namespaceObject.join(process.env.RUNNER_TEMP || external_os_namespaceObject.tmpdir(), `exein-analyzer-gate-${process.pid}`);
+            const markdown = defaultMarkdownPath(inputs, wanted, tempDir);
+            if (markdown) {
+                inputs.markdown = markdown;
+            }
+            outputs = gateOutputs({
+                outputs: wanted,
+                payload,
+                env: process.env,
+                getInput: getInput,
+                log: core_namespaceObject,
+                setSecret: setSecret,
+                ...(inputs.markdown ? { markdown: inputs.markdown } : {}),
+                ...(inputs.junit ? { junit: inputs.junit } : {}),
+                version: scanVersion('scanId' in inputs.target ? {} : inputs.target, process.env, payload),
+                tempDir,
+            });
+        }
         const analyzerPath = installAnalyzerCli(inputs.cliVersion, inputs.apiKey, inputs.apiUrl, info);
         const deps = {
             cli: spawnCli(analyzerPath, info),
@@ -33066,6 +33684,7 @@ async function main() {
             now: Date.now,
             setFailed: setFailed,
             ...(prComment ? { prComment } : {}),
+            ...(outputs ? { gateOutputs: outputs } : {}),
         };
         await runMode(inputs, deps);
     }
