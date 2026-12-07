@@ -33204,7 +33204,7 @@ async function fileIssue(api, { key, verdict, label, repository, body, log }) {
 ;// CONCATENATED MODULE: ./src/reports.ts
 /**
  * The gate's reports in the repository (`commit-reports`): the files of a decision committed to a branch of
- * their own under `<object-key>/<label>/`. The same rules as `gate_reports_push` of the GitLab template and the
+ * their own under `<object-key>/<label>/`, or `<object-key>/tags/<label>/` for a tag. The same rules as `gate_reports_push` of the GitLab template and the
  * Jenkinsfile (ombrello, `clients/analyzer-cli/ci/`).
  */
 
@@ -33540,7 +33540,7 @@ function gateOutputs(ctx) {
             log.info("A pull request event: no issue (the pull request comment shows the gate), so a branch cannot close the object's issue.");
             return;
         }
-        if (env.GITHUB_REF_TYPE !== 'tag' && env.GITHUB_REF_PROTECTED !== 'true') {
+        if (!tagRun(env) && env.GITHUB_REF_PROTECTED !== 'true') {
             log.info(`${env.GITHUB_REF_NAME || 'The ref'} is not a protected branch or a tag: no issue, so a feature branch cannot close the issue a release branch still fails.`);
             return;
         }
@@ -33603,11 +33603,19 @@ function gateOutputs(ctx) {
         const verdict = report.passed ? 'passed' : 'failed';
         const { label, commit } = ctx.version;
         const files = reportFiles(report, ctx.markdown, ctx.junit);
+        const segment = pathSegment(label ?? commit ?? 'unknown');
+        // A branch named `tags` would replace every tag's directory: it takes `_tags`, in any case, as a macOS runner's
+        // file system ignores case.
+        const version = tagRun(env)
+            ? `tags/${segment}`
+            : segment.toLowerCase() === 'tags'
+                ? `_${segment}`
+                : segment;
         await pushReports({
             url,
             token,
             branch: outputs.reportsBranch,
-            dir: `${pathSegment(key)}/${tagRun(env) ? 'tags/' : ''}${pathSegment(label ?? commit ?? 'unknown')}`,
+            dir: `${pathSegment(key)}/${version}`,
             files,
             subject: `Exein Analyzer gate ${verdict}: ${key} ${label ?? `commit ${commit ?? 'unknown'}`}`,
             body: `Scan ${report['scan-id']}, commit ${commit ?? 'unknown'}, run ${runUrl(env)}.`,
