@@ -127,6 +127,8 @@ async function gate(
     payload?: unknown;
     outputs?: Partial<GateOutputsInputs>;
     token?: string;
+    /** The `label` input. */
+    label?: string;
   } = {},
 ) {
   const out = { infos: [] as string[], warnings: [] as string[], secrets: [] as string[] };
@@ -140,7 +142,7 @@ async function gate(
     getInput: (name) => (name === 'github-token' ? (over.token ?? TOKEN) : ''),
     log: { info: (m) => out.infos.push(m), warning: (m) => out.warnings.push(m) },
     setSecret: (s) => out.secrets.push(s),
-    version: scanVersion({}, env, payload),
+    version: scanVersion({ label: over.label }, env, payload),
     tempDir: path.join(tmp, 'runner-temp'),
     git: recorder.run,
     fetch: (async () => assert.fail('asked the API')) as typeof fetch,
@@ -278,6 +280,44 @@ describe('the reports step', () => {
   it('puts a branch label in a folder of its own name', async () => {
     await gate(false, { env: { ...ENV, GITHUB_REF_NAME: 'release/2.4' } });
     assert.ok(files().includes('gateway-firmware/release_2.4/report.md'));
+  });
+
+  it('puts a tag run under <object-key>/tags/<label>/', async () => {
+    const r = await gate(false, { env: { ...ENV, GITHUB_REF_TYPE: 'tag', GITHUB_REF: 'refs/tags/v2.4.0' } });
+    assert.deepEqual(r.warnings, []);
+    assert.deepEqual(subjects(), ['Exein Analyzer gate failed: gateway-firmware v2.4.0 [skip ci]']);
+    assert.ok(files().includes('gateway-firmware/tags/v2.4.0/report.md'));
+    assert.ok(r.infos.includes('Pushed the reports to exein-reports: gateway-firmware/tags/v2.4.0/'));
+  });
+
+  it('takes a run for a tag from GITHUB_REF when GITHUB_REF_TYPE is unset', async () => {
+    await gate(false, { env: { ...ENV, GITHUB_REF: 'refs/tags/v2.4.0' } });
+    assert.ok(files().includes('gateway-firmware/tags/v2.4.0/report.md'));
+  });
+
+  it('puts a tag run under tags/ also when the label input names the label', async () => {
+    await gate(false, { env: { ...ENV, GITHUB_REF_TYPE: 'tag' }, label: 'release-2.4' });
+    assert.deepEqual(subjects(), ['Exein Analyzer gate failed: gateway-firmware release-2.4 [skip ci]']);
+    assert.ok(files().includes('gateway-firmware/tags/release-2.4/report.md'));
+  });
+
+  it("leaves the tag's directory alone on a branch named like the tag", async () => {
+    await gate(false, { env: { ...ENV, GITHUB_REF_TYPE: 'tag', GITHUB_REF: 'refs/tags/v2.4.0' } });
+    writeEvidence('passed');
+    await gate(true, { env: { ...ENV, GITHUB_REF_TYPE: 'branch', GITHUB_REF: 'refs/heads/v2.4.0' } });
+    const all = files();
+    assert.ok(all.includes('gateway-firmware/v2.4.0/report.md'));
+    const shown = (f: string) => git('--git-dir', bare, 'show', `exein-reports:${f}`);
+    assert.equal(shown('gateway-firmware/tags/v2.4.0/report.md'), '# Exein Analyzer gate: failed');
+    assert.equal(shown('gateway-firmware/v2.4.0/report.md'), '# Exein Analyzer gate: passed');
+  });
+
+  it('cannot reach tags/ from a branch named tags/<tag>', async () => {
+    await gate(false, { env: { ...ENV, GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: 'tags/v2.4.0' } });
+    assert.deepEqual(
+      files().filter((f) => f.endsWith('report.md')),
+      ['gateway-firmware/tags_v2.4.0/report.md'],
+    );
   });
 
   it('commits nothing on no decision (exit 2)', async () => {
