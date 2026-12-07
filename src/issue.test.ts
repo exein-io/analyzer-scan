@@ -137,6 +137,9 @@ const OUTPUTS: GateOutputsInputs = {
   issueOnFail: true,
   issueLabel: DEFAULT_ISSUE_LABEL,
   publicIssues: false,
+  commitReports: false,
+  reportsBranch: 'exein-reports',
+  publicReports: false,
 };
 
 /** A run on a protected branch of a private repository. */
@@ -204,6 +207,8 @@ async function gate(
     log: { info: (m) => log.infos.push(m), warning: (m) => log.warnings.push(m) },
     setSecret: (s) => log.secrets.push(s),
     fetch: gh.fetch,
+    version: {},
+    tempDir: tmp,
   });
   assert.ok(step);
   await step(KEY, passed === 'no decision' ? undefined : decision(passed));
@@ -459,6 +464,8 @@ describe('gateOutputs', () => {
         getInput: () => TOKEN,
         log: { info() {}, warning() {} },
         setSecret() {},
+        version: {},
+        tempDir: tmp,
       }),
       undefined,
     );

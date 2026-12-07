@@ -5,6 +5,7 @@ import {
   parseDuration,
   parseInputs,
   parseMode,
+  parseGateOutputs,
   parsePrComment,
   type GetInput,
 } from './inputs.js';
@@ -667,5 +668,48 @@ describe('parsePrComment', () => {
 
   it('refuses anything else', () => {
     assert.throws(() => parsePrComment(inputs({ 'pr-comment': 'No' })), /Invalid pr-comment "No"/);
+  });
+});
+
+describe('parseGateOutputs', () => {
+  it('is all off by default, with the label and branch of the GitLab template and the Jenkinsfile', () => {
+    assert.deepEqual(parseGateOutputs(inputs({})), {
+      issueOnFail: false,
+      issueLabel: 'exein-gate',
+      publicIssues: false,
+      commitReports: false,
+      reportsBranch: 'exein-reports',
+      publicReports: false,
+    });
+  });
+
+  it('reads each input', () => {
+    assert.deepEqual(
+      parseGateOutputs(
+        inputs({
+          'issue-on-fail': 'true',
+          'issue-label': ' release-gate ',
+          'public-issues': 'TRUE',
+          'commit-reports': 'true',
+          'reports-branch': 'evidence',
+          'public-reports': 'true',
+        }),
+      ),
+      {
+        issueOnFail: true,
+        issueLabel: 'release-gate',
+        publicIssues: true,
+        commitReports: true,
+        reportsBranch: 'evidence',
+        publicReports: true,
+      },
+    );
+  });
+
+  it('refuses a switch that is not true or false', () => {
+    assert.throws(
+      () => parseGateOutputs(inputs({ 'commit-reports': 'yes' })),
+      /Invalid commit-reports "yes"/,
+    );
   });
 });

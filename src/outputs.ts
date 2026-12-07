@@ -1,6 +1,6 @@
 /**
- * What the gate does with its decision in the repository, each off by default: the issue (`issue-on-fail`). Only
- * a decision (the CLI's exit 0 or 1) files anything, and each step that fails only warns: nothing here changes
+ * What the gate does with its decision in the repository, each off by default: the issue (`issue-on-fail`) and
+ * the reports commit (`commit-reports`). Only a decision (the CLI's exit 0 or 1) files anything, and each step that fails only warns: nothing here changes
  * the gate's result or the step's. The same rules as the GitLab template and the Jenkinsfile (ombrello,
  * `clients/analyzer-cli/ci/`), so the docs describe all three alike.
  */
@@ -12,16 +12,17 @@ import { githubRequest } from './comment.js';
 import { readsNoConfigFile, type Deps, type Logger } from './gate.js';
 import { fileIssue, issueBody, restIssueApi, type IssueApi } from './issue.js';
 import type { GateInputs, GateOutputsInputs, GetInput } from './inputs.js';
+import { basicAuth, pathSegment, pushReports, type GitRunner, type ReportFile } from './reports.js';
 
 /** Whether any step that needs the decision's report is on. */
 function anyOn(outputs: GateOutputsInputs): boolean {
-  return outputs.issueOnFail;
+  return outputs.issueOnFail || outputs.commitReports;
 }
 
 /**
- * Where the gate writes its Markdown report for the issue when the `markdown` input is empty: a file of its own
+ * Where the gate writes its Markdown report for the issue and the reports commit when the `markdown` input is empty: a file of its own
  * under `tempDir`. Undefined when the input is set, when no step needs it, or for a CLI older than v1.2.0, which
- * refuses `--markdown`: the issue then says the gate wrote no report.
+ * refuses `--markdown`: the issue then says the gate wrote no report, and the commit has none.
  */
 export function defaultMarkdownPath(
   inputs: Pick<GateInputs, 'markdown' | 'cliVersion'>,
@@ -70,6 +71,39 @@ export async function repositoryIsPrivate(
   }
 }
 
+/** The GitHub events of a pull request, on which the CLI takes the label and commit from the pull request's head. */
+const PULL_REQUEST_EVENTS = [
+  'pull_request',
+  'pull_request_target',
+  'pull_request_review',
+  'pull_request_review_comment',
+];
+
+/**
+ * The label and the commit the scan records, as the CLI takes them when the inputs set none: the pull request's
+ * head branch and commit on a pull request event, else `GITHUB_REF_NAME` and `GITHUB_SHA`. With `scan-id`, the
+ * run's, which may not be the scan's.
+ */
+export function scanVersion(
+  target: { label?: string; commit?: string; defaultCommit?: string },
+  env: NodeJS.ProcessEnv,
+  payload: unknown,
+): { label?: string; commit?: string } {
+  const head = (payload as { pull_request?: { head?: { ref?: unknown; sha?: unknown } } } | undefined)
+    ?.pull_request?.head;
+  const onPullRequest = PULL_REQUEST_EVENTS.includes(env.GITHUB_EVENT_NAME ?? '');
+  const text = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+  const label =
+    text(target.label) ??
+    (onPullRequest ? (text(head?.ref) ?? text(env.GITHUB_HEAD_REF)) : text(env.GITHUB_REF_NAME));
+  const commit =
+    text(target.commit) ??
+    text(target.defaultCommit) ??
+    (onPullRequest ? text(head?.sha) : undefined) ??
+    text(env.GITHUB_SHA);
+  return { ...(label ? { label } : {}), ...(commit ? { commit } : {}) };
+}
+
 /** What the steps read from the step: `@actions/core` and the runner's environment, so tests replace them. */
 export interface GateOutputsContext {
   outputs: GateOutputsInputs;
@@ -81,9 +115,17 @@ export interface GateOutputsContext {
   setSecret(secret: string): void;
   /** The `markdown` input, or `defaultMarkdownPath`: where the report is when the CLI names none. */
   markdown?: string;
+  /** The `junit` input: where the JUnit report is when the CLI names none. */
+  junit?: string;
+  /** The label and commit of the scan, from `scanVersion`, for the reports' directory and commit message. */
+  version: { label?: string; commit?: string };
+  /** Where the reports' clone goes. */
+  tempDir: string;
   fetch?: typeof fetch;
   /** Replaces GitHub's issues API, for tests. */
   issueApi?: IssueApi;
+  /** Replaces the git command, for tests. */
+  git?: GitRunner;
 }
 
 /** The link to the workflow run, the issue's and the commit's "Build". */
@@ -109,6 +151,33 @@ function readReport(report: GateReport, markdown: string | undefined, log: Logge
   }
 }
 
+/**
+ * The files of the decision, as the GitLab template keeps them in its out-dir: `scan.json` (the scan's id, object
+ * id and link), the SBOM, the VEX, the PDF report, the JUnit and the Markdown report, each that exists.
+ */
+export function reportFiles(report: GateReport, markdown?: string, junit?: string): ReportFile[] {
+  const scan = { id: report['scan-id'], 'object-id': report['object-id'], url: report.url };
+  const files: ReportFile[] = [{ name: 'scan.json', content: `${JSON.stringify(scan, null, 2)}\n` }];
+  for (const file of [
+    report['sbom-path'],
+    report['vex-path'],
+    report['report-path'],
+    report['junit-path'] || junit,
+    report['markdown-path'] || markdown,
+  ]) {
+    if (!file) continue;
+    const source = path.resolve(file);
+    try {
+      if (fs.statSync(source).isFile()) {
+        files.push({ name: path.basename(source), source });
+      }
+    } catch {
+      // Not written: a missing PDF report, or no --junit.
+    }
+  }
+  return files;
+}
+
 /** The steps of `ctx.outputs` that are on, for `Deps.gateOutputs`; undefined when none is. */
 export function gateOutputs(ctx: GateOutputsContext): Deps['gateOutputs'] {
   const { outputs, env, log } = ctx;
@@ -123,9 +192,12 @@ export function gateOutputs(ctx: GateOutputsContext): Deps['gateOutputs'] {
   const apiUrl = (env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
   let isPrivate: Promise<boolean | undefined> | undefined;
   const privateRepo = () =>
-    (isPrivate ??= repositoryIsPrivate(ctx.payload, () =>
-      githubRequest(token, ctx.fetch)('GET', `${apiUrl}/repos/${repository}`),
-    ));
+    (isPrivate ??= repositoryIsPrivate(ctx.payload, async () => {
+      if (!tokenMayGo(apiUrl, env)) {
+        throw new Error(httpsWarning(apiUrl, 'not asked'));
+      }
+      return githubRequest(token, ctx.fetch)('GET', `${apiUrl}/repos/${repository}`);
+    }));
 
   async function issueStep(key: string, report: GateReport) {
     const event = env.GITHUB_EVENT_NAME ?? '';
@@ -177,6 +249,49 @@ export function gateOutputs(ctx: GateOutputsContext): Deps['gateOutputs'] {
     });
   }
 
+  async function reportsStep(key: string, report: GateReport) {
+    if (!token) {
+      log.warning('commit-reports is on and github-token is empty: no reports pushed.');
+      return;
+    }
+    if (!repository) {
+      log.warning('No GITHUB_REPOSITORY: no reports pushed.');
+      return;
+    }
+    const visible = await privateRepo();
+    if (visible === undefined) {
+      log.warning(`Could not read ${repository}: no reports pushed.`);
+      return;
+    }
+    if (!visible && !outputs.publicReports) {
+      log.warning(
+        `${repository} is public, and its reports branch would show the blocking CVEs, the SBOM and the VEX to anyone (public-reports: true allows it): no reports pushed.`,
+      );
+      return;
+    }
+    const url = `${(env.GITHUB_SERVER_URL || 'https://github.com').replace(/\/+$/, '')}/${repository}.git`;
+    if (!tokenMayGo(url, env)) {
+      log.warning(httpsWarning(url, 'no reports pushed'));
+      return;
+    }
+    ctx.setSecret(basicAuth(token));
+    const verdict = report.passed ? 'passed' : 'failed';
+    const { label, commit } = ctx.version;
+    const files = reportFiles(report, ctx.markdown, ctx.junit);
+    await pushReports({
+      url,
+      token,
+      branch: outputs.reportsBranch,
+      dir: `${pathSegment(key)}/${pathSegment(label ?? commit ?? 'unknown')}`,
+      files,
+      subject: `Exein Analyzer gate ${verdict}: ${key} ${label ?? `commit ${commit ?? 'unknown'}`}`,
+      body: `Scan ${report['scan-id']}, commit ${commit ?? 'unknown'}, run ${runUrl(env)}.`,
+      tempDir: ctx.tempDir,
+      log,
+      ...(ctx.git ? { git: ctx.git } : {}),
+    });
+  }
+
   return async (key, report) => {
     if (!report || key === undefined) {
       log.info('The gate came to no decision: no issue, no reports pushed.');
@@ -187,6 +302,13 @@ export function gateOutputs(ctx: GateOutputsContext): Deps['gateOutputs'] {
         await issueStep(key, report);
       } catch (err) {
         log.warning(`The issue failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    if (outputs.commitReports) {
+      try {
+        await reportsStep(key, report);
+      } catch (err) {
+        log.warning(`The reports commit failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
   };

@@ -100,7 +100,7 @@ inputs:
     required: false
     default: 'true'
   github-token:
-    description: 'Token the gate comments on the pull request with, and files the issue of issue-on-fail with. Defaults to the workflow token'
+    description: 'Token the gate comments on the pull request with, files the issue of issue-on-fail with, and pushes the reports of commit-reports with. Defaults to the workflow token'
     required: false
     default: '${{ github.token }}'
 
@@ -115,6 +115,20 @@ inputs:
     default: 'exein-gate'
   public-issues:
     description: 'Gate: let issue-on-fail file its issue in a public repository too, where it shows the blocking CVEs to anyone'
+    required: false
+    default: 'false'
+
+  # Reports committed to a branch
+  commit-reports:
+    description: "Gate: on a decision (CLI exit 0 or 1), commit the gate's reports (report.md, the JUnit report when junit is set, scan.json, the SBOM, the VEX and the PDF report) to reports-branch under <object-key>/<label>/, with [skip ci]. A rerun with the same files commits nothing. Only in a private repository unless public-reports is true. Needs the contents: write permission; a push that fails only warns"
+    required: false
+    default: 'false'
+  reports-branch:
+    description: 'Gate: the branch commit-reports pushes to, made on the first push with no history of its own. Not a branch your workflows build'
+    required: false
+    default: 'exein-reports'
+  public-reports:
+    description: 'Gate: let commit-reports push in a public repository too, where the branch shows the blocking CVEs, the SBOM and the VEX to anyone'
     required: false
     default: 'false'
 

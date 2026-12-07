@@ -425,6 +425,9 @@ export function parsePrComment(getInput: GetInput): boolean {
 /** The label of the gate's issue when `issue-label` is empty, as in the GitLab template and the Jenkinsfile. */
 export const DEFAULT_ISSUE_LABEL = 'exein-gate';
 
+/** The branch `commit-reports` pushes to when `reports-branch` is empty. */
+export const DEFAULT_REPORTS_BRANCH = 'exein-reports';
+
 /** What the gate does with its decision in the repository, each off by default. */
 export interface GateOutputsInputs {
   /** `issue-on-fail`: open an issue when the gate fails, comment on it, close it when the gate passes. */
@@ -433,13 +436,22 @@ export interface GateOutputsInputs {
   issueLabel: string;
   /** `public-issues`: file the issue in a public repository too. */
   publicIssues: boolean;
+  /** `commit-reports`: commit the gate's reports to `reportsBranch`. */
+  commitReports: boolean;
+  /** `reports-branch`. */
+  reportsBranch: string;
+  /** `public-reports`: commit the reports in a public repository too. */
+  publicReports: boolean;
 }
 
-/** `issue-on-fail` and the inputs that go with it. Read only by the gate. */
+/** `issue-on-fail`, `commit-reports` and the inputs that go with them. Read only by the gate. */
 export function parseGateOutputs(getInput: GetInput): GateOutputsInputs {
   return {
     issueOnFail: parseBoolean(getInput, 'issue-on-fail', false),
     issueLabel: getInput('issue-label').trim() || DEFAULT_ISSUE_LABEL,
     publicIssues: parseBoolean(getInput, 'public-issues', false),
+    commitReports: parseBoolean(getInput, 'commit-reports', false),
+    reportsBranch: getInput('reports-branch').trim() || DEFAULT_REPORTS_BRANCH,
+    publicReports: parseBoolean(getInput, 'public-reports', false),
   };
 }

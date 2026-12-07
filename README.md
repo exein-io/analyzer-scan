@@ -636,7 +636,42 @@ jobs:
           issue-on-fail: 'true'
 ```
 
-The issue's body is the gate's `report.md`. Without the `markdown` input, the gate writes it to a file of its own in the runner's temporary directory (with `--markdown`, which wins over a `[report] markdown` in the config file); with it, the issue takes that file. A CLI older than v1.2.0 writes none, and the issue then says so. `github-token` files the issue with another token, such as a GitHub App's, which then also writes the pull request comment. The token goes only over HTTPS: for a GitHub Enterprise Server served over plain http, set `EXEIN_GATE_ALLOW_HTTP: '1'` in the step's `env`, knowing the token then goes unencrypted. Exein never sees it: the calls go from your runner to GitHub.
+The issue's body is the gate's `report.md`. Without the `markdown` input, the gate writes it to a file of its own in the runner's temporary directory (with `--markdown`, which wins over a `[report] markdown` in the config file); with it, the issue takes that file. A CLI older than v1.2.0 writes none, and the issue then says so. `github-token` files the issue with another token, such as a GitHub App's, which then also writes the pull request comment and pushes the reports. The token goes only over HTTPS: for a GitHub Enterprise Server served over plain http, set `EXEIN_GATE_ALLOW_HTTP: '1'` in the step's `env`, knowing the token then goes unencrypted. Exein never sees it: the calls go from your runner to GitHub.
+
+### The reports in the repository
+
+With `commit-reports: 'true'`, a gate that decides (exit 0 or 1) commits its reports to `reports-branch` (`exein-reports` by default) under `<object-key>/<label>/`, such as `gateway-firmware/v2.4.0/`, so each release keeps its evidence in the repository, and the branch's history keeps each run: `report.md`, the JUnit report when `junit` is set, `scan.json` (the scan's id, object id and link), the SBOM, the VEX and the PDF report, each the gate wrote. The label is the `label` input, else the one the CLI took: the pull request's branch on a pull request event, else the branch or tag. A job with neither uses the commit. Characters other than letters, digits, `.`, `_` and `-` become `_`. A new decision for the same label replaces that directory; a run with no decision commits nothing, so a timed-out rerun does not replace a decided report. A rerun with the same files commits nothing. The commit message names the decision, the object and the label, then the scan, the commit and the run. With `scan-id`, the label and commit are the run's, which need not be the scan's.
+
+The branch is made on the first push with no history of its own, so it holds none of your workflows. The commit message ends in `[skip ci]`; a push made with the workflow's `GITHUB_TOKEN` starts no workflow anyway, but one made with another token would, so keep `reports-branch` out of the branches your workflows build. The gate pushes from a clone of its own in the runner's temporary directory, so the job's checkout is untouched, and when another job pushed first, it fetches the branch again and retries, up to three times.
+
+The workflow's own token can push, with `contents: write`:
+
+```yaml
+permissions:
+  contents: write
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: ./build.sh # writes build/firmware.tar.gz
+
+      - uses: exein-io/analyzer-scan@v3
+        with:
+          api-key: ${{ secrets.ANALYZER_API_KEY }}
+          gate: 'true'
+          object-key: gateway-firmware
+          scan-type: linux
+          file-path: build/firmware.tar.gz
+          junit: evidence/junit.xml
+          commit-reports: 'true'
+```
+
+Add `issues: write` and `issue-on-fail: 'true'` for both. If you protect `reports-branch` with a ruleset, let the token's actor push to it. A pull request from a fork gets a read-only token, so its push fails with a warning.
+
+A public repository's reports branch would show the blocking CVEs, the SBOM and the VEX to anyone, so the gate pushes none there unless `public-reports` is `'true'`. It pushes over HTTPS only (plain http with `EXEIN_GATE_ALLOW_HTTP: '1'`, as above). git gets the token as an `http.extraheader` from its environment, as `actions/checkout` sends it, so it is in neither the remote URL nor a command line, and the step masks it in the log. A push that fails is a warning, and the step's result stays the gate's.
 
 ### The version of a scan
 
@@ -749,10 +784,13 @@ Release gate inputs:
 | `fail-on-new` | no | — | With `base-scan`, [fail on a new CVE](#fail-on-new-cves-against-a-base-scan) at this severity or above that is reachable or unresolved: `critical`, `high`, `medium` or `low`. Empty, the default, compares nothing. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
 | `base-scan` | with `fail-on-new` | — | Id of the scan to compare with, of the same object. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
 | `pr-comment` | no | `true` | On a `pull_request` event, [comment the gate's result](#pull-request-comment) on the pull request, one comment per object, updated on each run. `false` turns it off. Read only by `gate: 'true'` |
-| `github-token` | no | `${{ github.token }}` | Token for the pull request comment, which needs `pull-requests: write`, and for the issue, which needs `issues: write` |
+| `github-token` | no | `${{ github.token }}` | Token for the pull request comment, which needs `pull-requests: write`, the issue, which needs `issues: write`, and the reports commit, which needs `contents: write` |
 | `issue-on-fail` | no | `false` | [Open an issue when the gate fails](#an-issue-when-the-gate-fails), or comment on the object's open one; comment on it and close it when the gate passes. Only from a protected branch or a tag, and only in a private repository unless `public-issues` is `'true'`. Read only by `gate: 'true'` |
 | `issue-label` | no | `exein-gate` | The issue's label; the gate finds the open issue by it |
 | `public-issues` | no | `false` | Let `issue-on-fail` file its issue in a public repository too, where it shows the blocking CVEs to anyone |
+| `commit-reports` | no | `false` | On a decision, [commit the gate's reports](#the-reports-in-the-repository) to `reports-branch` under `<object-key>/<label>/`, with `[skip ci]`. Only in a private repository unless `public-reports` is `'true'`. Read only by `gate: 'true'` |
+| `reports-branch` | no | `exein-reports` | The branch `commit-reports` pushes to, made on the first push with no history of its own |
+| `public-reports` | no | `false` | Let `commit-reports` push in a public repository too, where the branch shows the blocking CVEs, the SBOM and the VEX to anyone |
 
 The gate always downloads the SBOM, VEX and report.
 

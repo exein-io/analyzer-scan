@@ -7,7 +7,7 @@ import { installAnalyzerCli } from './cli.js';
 import { prCommenter, pullRequestHeadSha } from './comment.js';
 import { runMode, type Deps } from './gate.js';
 import { parseGateOutputs, parseInputs, parsePrComment } from './inputs.js';
-import { defaultMarkdownPath, gateOutputs } from './outputs.js';
+import { defaultMarkdownPath, gateOutputs, scanVersion } from './outputs.js';
 
 function readEventPayload(): unknown {
   const file = process.env.GITHUB_EVENT_PATH;
@@ -40,15 +40,12 @@ async function main() {
             setSecret: core.setSecret,
           })
         : undefined;
-    // The issue, also only from the gate.
+    // The issue and the reports commit, also only from the gate.
     let outputs: ReturnType<typeof gateOutputs>;
     if (inputs.mode === 'gate') {
       const wanted = parseGateOutputs(core.getInput);
-      const markdown = defaultMarkdownPath(
-        inputs,
-        wanted,
-        path.join(process.env.RUNNER_TEMP || os.tmpdir(), `exein-analyzer-gate-${process.pid}`),
-      );
+      const tempDir = path.join(process.env.RUNNER_TEMP || os.tmpdir(), `exein-analyzer-gate-${process.pid}`);
+      const markdown = defaultMarkdownPath(inputs, wanted, tempDir);
       if (markdown) {
         inputs.markdown = markdown;
       }
@@ -60,6 +57,9 @@ async function main() {
         log: core,
         setSecret: core.setSecret,
         ...(inputs.markdown ? { markdown: inputs.markdown } : {}),
+        ...(inputs.junit ? { junit: inputs.junit } : {}),
+        version: scanVersion('scanId' in inputs.target ? {} : inputs.target, process.env, payload),
+        tempDir,
       });
     }
 
