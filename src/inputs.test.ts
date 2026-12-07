@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { formatSeconds, parseDuration, parseInputs, parseMode, type GetInput } from './inputs.js';
+import {
+  formatSeconds,
+  parseDuration,
+  parseInputs,
+  parseMode,
+  parseGateOutputs,
+  parsePrComment,
+  type GetInput,
+} from './inputs.js';
 
 /** Reads inputs from a record, failing on a missing required one as `core.getInput` does. */
 function inputs(values: Record<string, string>): GetInput {
@@ -89,16 +97,21 @@ describe('parseMode', () => {
 describe('parseInputs', () => {
   describe('every mode', () => {
     it('defaults the CLI to the release this action is built for', () => {
-      assert.equal(parseInputs(inputs(SCAN)).cliVersion, 'v1.1.0');
+      assert.equal(parseInputs(inputs(SCAN)).cliVersion, 'v1.2.0');
     });
 
     it('takes a pinned CLI', () => {
       assert.equal(parseInputs(inputs({ ...SCAN, 'cli-version': 'v1.2.0' })).cliVersion, 'v1.2.0');
     });
 
-    it('defaults the timeout of the gate to 5h30m', () => {
+    it('leaves the timeout of the gate unset, for the config file', () => {
       const parsed = parseInputs(inputs(GATE));
-      assert.equal(parsed.mode === 'gate' && parsed.timeoutSeconds, 19_800);
+      assert.equal(parsed.mode === 'gate' && parsed.timeoutSeconds, undefined);
+    });
+
+    it('defaults the timeout of gate status to 1h', () => {
+      const parsed = parseInputs(inputs({ ...CONNECTION, gate: 'status', 'scan-id': 's' }));
+      assert.equal(parsed.mode === 'status' && parsed.timeoutSeconds, 3_600);
     });
 
     it('needs the API key', () => {
@@ -142,7 +155,7 @@ describe('parseInputs', () => {
       assert.deepEqual(parseInputs(inputs({ ...SCAN, 'build-vex': 'build.vex.json' })), {
         apiKey: 'k',
         apiUrl: 'https://analyzer.example.com/api',
-        cliVersion: 'v1.1.0',
+        cliVersion: 'v1.2.0',
         mode: 'scan',
         upload: { object: { id: 'o' }, scanType: 'linux', filePath: 'image.tar', buildVex: 'build.vex.json' },
       });
@@ -204,10 +217,8 @@ describe('parseInputs', () => {
       assert.deepEqual(parseInputs(inputs(GATE)), {
         apiKey: 'k',
         apiUrl: 'https://analyzer.example.com/api',
-        cliVersion: 'v1.1.0',
-        timeoutSeconds: 19_800,
+        cliVersion: 'v1.2.0',
         mode: 'gate',
-        failOn: 'critical',
         target: { object: { key: 'gateway' }, scanType: 'linux', filePath: 'image.tar' },
       });
     });
@@ -224,6 +235,21 @@ describe('parseInputs', () => {
       assert.equal(parsed.mode === 'gate' && parsed.timeoutSeconds, 5_400);
     });
 
+    it('leaves fail-on unset, for the config file or the default of the gate', () => {
+      const parsed = parseInputs(inputs(GATE));
+      assert.equal(parsed.mode === 'gate' && parsed.failOn, undefined);
+    });
+
+    it('reads the config file input', () => {
+      const parsed = parseInputs(inputs({ ...GATE, config: ' ci/exein-ci-config.toml ' }));
+      assert.equal(parsed.mode === 'gate' && parsed.config, 'ci/exein-ci-config.toml');
+    });
+
+    it('keeps fail-on critical, the default of v2, when it is set', () => {
+      const parsed = parseInputs(inputs({ ...GATE, 'fail-on': 'critical' }));
+      assert.equal(parsed.mode === 'gate' && parsed.failOn, 'critical');
+    });
+
     it('reads fail-on in any case', () => {
       const parsed = parseInputs(inputs({ ...GATE, 'fail-on': 'HIGH' }));
       assert.equal(parsed.mode === 'gate' && parsed.failOn, 'high');
@@ -234,10 +260,15 @@ describe('parseInputs', () => {
       assert.equal(parsed.mode === 'gate' && parsed.failOn, 'none');
     });
 
-    it('names none among the values of fail-on', () => {
+    it('reads fail-on fix-now, in any case', () => {
+      const parsed = parseInputs(inputs({ ...GATE, 'fail-on': 'Fix-Now' }));
+      assert.equal(parsed.mode === 'gate' && parsed.failOn, 'fix-now');
+    });
+
+    it('names fix-now and none among the values of fail-on', () => {
       assert.throws(
         () => parseInputs(inputs({ ...GATE, 'fail-on': 'off' })),
-        /Invalid fail-on "off". Must be one of: critical, high, medium, low, none$/,
+        /Invalid fail-on "off". Must be one of: critical, high, medium, low, fix-now, none$/,
       );
     });
 
@@ -260,7 +291,7 @@ describe('parseInputs', () => {
     it('refuses neither an object nor scan-id', () => {
       assert.throws(
         () => parseInputs(inputs({ ...CONNECTION, gate: 'true' })),
-        /The gate needs object-id or object-key, to upload an image, or scan-id/,
+        /The gate needs object-id or object-key, to upload an image, scan-id, to gate a scan made earlier, or object-key alone/,
       );
     });
 
@@ -294,11 +325,232 @@ describe('parseInputs', () => {
       );
     });
 
+    for (const name of ['label', 'commit', 'digest']) {
+      it(`refuses ${name} with scan-id, which has nothing to upload`, () => {
+        assert.throws(
+          () => parseInputs(inputs({ ...CONNECTION, gate: 'true', 'scan-id': 's', [name]: 'x' })),
+          new RegExp(`${name} goes with the upload of an image, not with scan-id`),
+        );
+      });
+    }
+
+    it('takes no default commit with scan-id', () => {
+      const parsed = parseInputs(inputs({ ...CONNECTION, gate: 'true', 'scan-id': 's' }), { headSha: 'abc' });
+      assert.deepEqual(parsed.mode === 'gate' && parsed.target, { scanId: 's' });
+    });
+
     it('refuses a scan type with scan-id, which has nothing to upload', () => {
       assert.throws(
         () => parseInputs(inputs({ ...CONNECTION, gate: 'true', 'scan-id': 's', 'scan-type': 'linux' })),
         /scan-type goes with the upload of an image, not with scan-id/,
       );
+    });
+  });
+
+  describe('gate: true by object key, without an upload', () => {
+    const BY_KEY = { ...CONNECTION, gate: 'true', 'object-key': 'gateway' };
+
+    it('gates the latest scan of the object, uploading nothing', () => {
+      const parsed = parseInputs(inputs(BY_KEY));
+      assert.deepEqual(parsed.mode === 'gate' && parsed.target, { objectKey: 'gateway' });
+    });
+
+    it('reads label, commit and find-timeout', () => {
+      const parsed = parseInputs(inputs({ ...BY_KEY, label: ' v1 ', commit: ' abc ', 'find-timeout': '5m' }));
+      assert.deepEqual(parsed.mode === 'gate' && parsed.target, {
+        objectKey: 'gateway',
+        label: 'v1',
+        commit: 'abc',
+        findTimeoutSeconds: 300,
+      });
+    });
+
+    it("defaults the commit to the pull request's head, as the upload does", () => {
+      const parsed = parseInputs(inputs(BY_KEY), { headSha: 'head' });
+      assert.deepEqual(parsed.mode === 'gate' && parsed.target, {
+        objectKey: 'gateway',
+        defaultCommit: 'head',
+      });
+    });
+
+    it('takes find-timeout 0, which looks once', () => {
+      const parsed = parseInputs(inputs({ ...BY_KEY, 'find-timeout': '0' }));
+      assert.equal(
+        parsed.mode === 'gate' && 'objectKey' in parsed.target && parsed.target.findTimeoutSeconds,
+        0,
+      );
+    });
+
+    for (const zero of ['0s', '0m', '0h0m0s']) {
+      it(`takes find-timeout ${zero}, which looks once too`, () => {
+        const parsed = parseInputs(inputs({ ...BY_KEY, 'find-timeout': zero }));
+        assert.equal(
+          parsed.mode === 'gate' && 'objectKey' in parsed.target && parsed.target.findTimeoutSeconds,
+          0,
+        );
+      });
+    }
+
+    it('refuses a find-timeout that is not a duration', () => {
+      assert.throws(
+        () => parseInputs(inputs({ ...BY_KEY, 'find-timeout': '2' })),
+        /Invalid find-timeout "2"/,
+      );
+    });
+
+    for (const name of ['object-name', 'build-vex', 'digest']) {
+      it(`refuses ${name}, which goes with an upload`, () => {
+        assert.throws(
+          () => parseInputs(inputs({ ...BY_KEY, [name]: 'x' })),
+          new RegExp(`^Error: ${name} goes with the upload of an image`),
+        );
+      });
+    }
+
+    it('refuses object-id with object-key, as an upload does', () => {
+      assert.throws(
+        () => parseInputs(inputs({ ...BY_KEY, 'object-id': 'o' })),
+        /^Error: Set object-id or object-key, not both$/,
+      );
+    });
+
+    it('still needs both file-path and scan-type for an upload', () => {
+      assert.throws(
+        () => parseInputs(inputs({ ...BY_KEY, 'file-path': 'image.tar' })),
+        /Input required and not supplied: scan-type/,
+      );
+    });
+
+    it('refuses object-id without an upload: the CLI finds a scan by key only', () => {
+      assert.throws(
+        () => parseInputs(inputs({ ...CONNECTION, gate: 'true', 'object-id': 'o' })),
+        /Input required and not supplied: scan-type/,
+      );
+    });
+
+    it('refuses find-timeout with an upload', () => {
+      assert.throws(
+        () => parseInputs(inputs({ ...GATE, 'find-timeout': '2m' })),
+        /^Error: find-timeout goes with the gate of the latest scan of object-key/,
+      );
+    });
+
+    it('refuses find-timeout with scan-id', () => {
+      assert.throws(
+        () => parseInputs(inputs({ ...CONNECTION, gate: 'true', 'scan-id': 's', 'find-timeout': '2m' })),
+        /^Error: find-timeout goes with/,
+      );
+    });
+  });
+
+  describe('junit', () => {
+    it('is unset by default', () => {
+      const parsed = parseInputs(inputs(GATE));
+      assert.equal(parsed.mode === 'gate' && 'junit' in parsed, false);
+    });
+
+    it('reads the path, trimmed', () => {
+      const parsed = parseInputs(inputs({ ...GATE, junit: ' evidence/junit.xml ' }));
+      assert.equal(parsed.mode === 'gate' && parsed.junit, 'evidence/junit.xml');
+    });
+  });
+
+  describe('markdown', () => {
+    it('is unset by default', () => {
+      const parsed = parseInputs(inputs(GATE));
+      assert.equal(parsed.mode === 'gate' && 'markdown' in parsed, false);
+    });
+
+    it('reads the path, trimmed', () => {
+      const parsed = parseInputs(inputs({ ...GATE, markdown: ' evidence/report.md ' }));
+      assert.equal(parsed.mode === 'gate' && parsed.markdown, 'evidence/report.md');
+    });
+  });
+
+  describe('the comparison with a base scan', () => {
+    it('is off by default', () => {
+      const parsed = parseInputs(inputs(GATE));
+      assert.equal(parsed.mode === 'gate' && 'comparison' in parsed, false);
+    });
+
+    it('reads fail-on-new and base-scan, trimmed and in any case', () => {
+      const parsed = parseInputs(inputs({ ...GATE, 'fail-on-new': ' High ', 'base-scan': ' b ' }));
+      assert.deepEqual(parsed.mode === 'gate' && parsed.comparison, { failOnNew: 'high', baseScan: 'b' });
+    });
+
+    it('takes them with a scan made earlier too', () => {
+      const parsed = parseInputs(
+        inputs({ ...CONNECTION, gate: 'true', 'scan-id': 's', 'fail-on-new': 'critical', 'base-scan': 'b' }),
+      );
+      assert.deepEqual(parsed.mode === 'gate' && parsed.comparison, { failOnNew: 'critical', baseScan: 'b' });
+    });
+
+    it('refuses fail-on-new without base-scan', () => {
+      assert.throws(
+        () => parseInputs(inputs({ ...GATE, 'fail-on-new': 'high' })),
+        /^Error: fail-on-new needs base-scan/,
+      );
+    });
+
+    it('refuses base-scan without fail-on-new', () => {
+      assert.throws(
+        () => parseInputs(inputs({ ...GATE, 'base-scan': 'b' })),
+        /^Error: base-scan needs fail-on-new/,
+      );
+    });
+
+    for (const value of ['fix-now', 'none', 'severe']) {
+      it(`refuses fail-on-new ${value}, which is not a severity`, () => {
+        assert.throws(
+          () => parseInputs(inputs({ ...GATE, 'fail-on-new': value, 'base-scan': 'b' })),
+          new RegExp(`Invalid fail-on-new "${value}". Must be one of: critical, high, medium, low$`),
+        );
+      });
+    }
+
+    it('is not read by gate: false', () => {
+      const parsed = parseInputs(inputs({ ...SCAN, 'fail-on-new': 'high' }));
+      assert.equal(parsed.mode, 'scan');
+    });
+  });
+
+  describe('the version of the scan', () => {
+    const upload = (values: Record<string, string>, headSha?: string) => {
+      const parsed = parseInputs(inputs(values), headSha ? { headSha } : {});
+      assert.ok(parsed.mode === 'gate' && 'object' in parsed.target);
+      return parsed.target;
+    };
+
+    it('reads label, commit and digest, trimmed', () => {
+      const target = upload({ ...GATE, label: ' v1.2.0 ', commit: 'abc123', digest: 'sha256:00' });
+      assert.deepEqual(
+        [target.label, target.commit, target.digest, target.defaultCommit],
+        ['v1.2.0', 'abc123', 'sha256:00', undefined],
+      );
+    });
+
+    it('leaves each one out when unset', () => {
+      assert.deepEqual(upload(GATE), {
+        object: { key: 'gateway' },
+        scanType: 'linux',
+        filePath: 'image.tar',
+      });
+    });
+
+    it("defaults the commit to the pull request's head, as GITHUB_SHA, not as a flag", () => {
+      const target = upload(GATE, 'head123');
+      assert.deepEqual([target.commit, target.defaultCommit], [undefined, 'head123']);
+    });
+
+    it("takes a commit that is set over the pull request's head", () => {
+      const target = upload({ ...GATE, commit: 'abc123' }, 'head123');
+      assert.deepEqual([target.commit, target.defaultCommit], ['abc123', undefined]);
+    });
+
+    it('reads them for gate: false too', () => {
+      const parsed = parseInputs(inputs({ ...SCAN, label: 'main' }), { headSha: 'head123' });
+      assert.ok(parsed.mode === 'scan');
+      assert.deepEqual([parsed.upload.label, parsed.upload.defaultCommit], ['main', 'head123']);
     });
   });
 
@@ -353,8 +605,8 @@ describe('parseInputs', () => {
       assert.deepEqual(parseInputs(inputs(STATUS)), {
         apiKey: 'k',
         apiUrl: 'https://analyzer.example.com/api',
-        cliVersion: 'v1.1.0',
-        timeoutSeconds: 19_800,
+        cliVersion: 'v1.2.0',
+        timeoutSeconds: 3_600,
         mode: 'status',
         scanId: 's',
       });
@@ -376,7 +628,17 @@ describe('parseInputs', () => {
       assert.equal(parseInputs(inputs({ ...STATUS, 'fail-on': 'off' })).mode, 'status');
     });
 
-    for (const name of ['object-id', 'object-key', 'object-name', 'scan-type', 'file-path', 'build-vex']) {
+    for (const name of [
+      'object-id',
+      'object-key',
+      'object-name',
+      'scan-type',
+      'file-path',
+      'build-vex',
+      'label',
+      'commit',
+      'digest',
+    ]) {
       it(`refuses ${name}`, () => {
         assert.throws(
           () => parseInputs(inputs({ ...STATUS, [name]: 'x' })),
@@ -391,5 +653,63 @@ describe('parseInputs', () => {
         /does not take object-key, file-path$/,
       );
     });
+  });
+});
+
+describe('parsePrComment', () => {
+  it('is on by default', () => {
+    assert.equal(parsePrComment(inputs({})), true);
+  });
+
+  it('reads true and false, in any case', () => {
+    assert.equal(parsePrComment(inputs({ 'pr-comment': 'TRUE' })), true);
+    assert.equal(parsePrComment(inputs({ 'pr-comment': 'false' })), false);
+  });
+
+  it('refuses anything else', () => {
+    assert.throws(() => parsePrComment(inputs({ 'pr-comment': 'No' })), /Invalid pr-comment "No"/);
+  });
+});
+
+describe('parseGateOutputs', () => {
+  it('is all off by default, with the label and branch of the GitLab template and the Jenkinsfile', () => {
+    assert.deepEqual(parseGateOutputs(inputs({})), {
+      issueOnFail: false,
+      issueLabel: 'exein-gate',
+      publicIssues: false,
+      commitReports: false,
+      reportsBranch: 'exein-reports',
+      publicReports: false,
+    });
+  });
+
+  it('reads each input', () => {
+    assert.deepEqual(
+      parseGateOutputs(
+        inputs({
+          'issue-on-fail': 'true',
+          'issue-label': ' release-gate ',
+          'public-issues': 'TRUE',
+          'commit-reports': 'true',
+          'reports-branch': 'evidence',
+          'public-reports': 'true',
+        }),
+      ),
+      {
+        issueOnFail: true,
+        issueLabel: 'release-gate',
+        publicIssues: true,
+        commitReports: true,
+        reportsBranch: 'evidence',
+        publicReports: true,
+      },
+    );
+  });
+
+  it('refuses a switch that is not true or false', () => {
+    assert.throws(
+      () => parseGateOutputs(inputs({ 'commit-reports': 'yes' })),
+      /Invalid commit-reports "yes"/,
+    );
   });
 });

@@ -8,6 +8,10 @@ branding:
   icon: 'shield'
   color: 'blue'
 
+# CLI versions: label, commit, digest, fail-on fix-now (the default), fail-on-new with base-scan, junit, markdown,
+# object-key without an upload (with find-timeout), and config need Analyzer CLI v1.2.0 or later, the
+# default cli-version. Each one's description says so. The other inputs work with CLI v1.0.0 and later.
+# fail-on and timeout have no default here: unset, exein-ci-config.toml sets them, else the action's own.
 inputs:
   # Authentication
   api-key:
@@ -23,7 +27,7 @@ inputs:
     description: 'UUID of the Analyzer object to upload to. Set object-id or object-key, unless the gate takes scan-id'
     required: false
   object-key:
-    description: 'Key of the object to upload to, made when new, instead of object-id (lowercase words joined by hyphens, at most 63 characters)'
+    description: 'Key of the object to upload to, made when new, instead of object-id (lowercase words joined by hyphens, at most 63 characters). With gate true and neither file-path nor scan-type, the gate uploads nothing and gates the latest scan of the object of the commit, which another job uploaded (needs CLI v1.2.0 or later)'
     required: false
   object-name:
     description: 'Name of the object when object-key is new. Defaults to the key'
@@ -31,20 +35,31 @@ inputs:
 
   # Scan
   scan-type:
-    description: 'Type of image: docker or linux. Not with scan-id'
+    description: 'Type of image: docker or linux. Not with scan-id, nor when the gate takes the latest scan of object-key'
     required: false
   file-path:
-    description: 'Path to the image to scan. Not with scan-id'
+    description: 'Path to the image to scan. Not with scan-id, nor when the gate takes the latest scan of object-key'
     required: false
   build-vex:
     description: 'Path to the CycloneDX VEX of the build, one JSON object of at most 64 MiB, sent before the image. A CVE it marks not_affected or resolved counts as unreachable. Not with scan-id'
     required: false
 
+  # Version of the scan
+  label:
+    description: 'Version label the scan records, such as v1.2.0 or the branch. Passed to analyzer scan new only when set; needs CLI v1.2.0 or later (the default); v1.1.0 refuses it. When the gate takes the latest scan of object-key, the label that scan must have. Not with scan-id'
+    required: false
+  commit:
+    description: "Commit the scan records. On a pull_request or pull_request_target event, defaults to the pull request's head commit, given to the CLI as GITHUB_SHA, which CLI v1.2.0 and later read and v1.1.0 ignores. Otherwise the CLI reads the runner's GITHUB_SHA. Passed as --commit only when set, which needs CLI v1.2.0 or later (the default). When the gate takes the latest scan of object-key, the commit whose scan it gates, with the same default. Not with scan-id"
+    required: false
+  digest:
+    description: 'Image digest the scan records, such as sha256:... Passed to analyzer scan new only when set; needs CLI v1.2.0 or later (the default). Not with scan-id'
+    required: false
+
   # CLI
   cli-version:
-    description: 'Analyzer CLI release to run. Defaults to v1.1.0, the release this major of the action is built for'
+    description: 'Analyzer CLI release to run. Defaults to v1.2.0, the release this major of the action is built for. An older CLI refuses the inputs that need v1.2.0'
     required: false
-    default: 'v1.1.0'
+    default: 'v1.2.0'
 
   # Release gate
   gate:
@@ -55,13 +70,67 @@ inputs:
     description: 'Gate: gate this scan made earlier instead of uploading an image. gate status needs it, as the scan to check'
     required: false
   fail-on:
-    description: 'Gate: lowest severity that blocks: critical, high, medium, or low. none reports only, for pipelines that gate on something else: no CVE fails the step, and blocking is 0'
+    description: 'Gate: what blocks. Unset, the default: from exein-ci-config.toml when there is one, else fix-now. An input wins over the file. fix-now, the default since v3, blocks on any fix-now CVE (reachable and dangerous), whatever its severity; it needs CLI v1.2.0 or later and a server that sends the fix-now count, and an older one exits 2, no decision, which fails the step. critical (the default of v2), high, medium or low: the lowest severity that blocks when reachable or unresolved. none reports only, for pipelines that gate on something else: no CVE fails the step, and blocking is 0'
     required: false
-    default: 'critical'
+  find-timeout:
+    description: 'Gate by object-key without an upload: how long the CLI looks again for the scan of the commit while it is not listed yet, such as 2m, or 0 to look once. Defaults to the CLI default, 2m. Needs CLI v1.2.0 or later'
+    required: false
+  junit:
+    description: 'Gate: path to write a JUnit XML report of the decision to, passed as --junit to analyzer scan gate: a test case for the gate, and one per blocking CVE. Written whether the gate passes, fails or gives no result. For a test-reporter action. Empty (the default) writes none. Needs CLI v1.2.0 or later'
+    required: false
+  markdown:
+    description: 'Gate: path to write the decision to as Markdown, passed as --markdown to analyzer scan gate: the summary, why the gate failed, the blocking CVEs, the counts and the evidence files. Written whether the gate passes, fails or gives no result. For an issue, a release or a commit. Empty (the default) writes none. Needs CLI v1.2.0 or later'
+    required: false
+  fail-on-new:
+    description: 'Gate: compare the scan with base-scan, and fail on a new CVE at this severity or above that is reachable or unresolved: critical, high, medium or low. Empty (the default) compares nothing. Needs base-scan, and CLI v1.2.0 or later. Sets new, fixed, remaining and new-blocking'
+    required: false
+  base-scan:
+    description: 'Gate: id of the scan to compare with, such as the scan of the last release of the same object. Needs fail-on-new, and CLI v1.2.0 or later'
+    required: false
   timeout:
-    description: 'How long the step waits for the scan, counted from its start, such as 5h30m, 90m or 45s. Read by the gate, and by gate status, which waits 20m at most. gate false does not wait'
+    description: 'How long the step waits for the scan, counted from its start, such as 5h30m, 90m or 45s. Unset, the default: 1h, or the timeout of exein-ci-config.toml for the gate, counted from the start of analyzer scan gate. An input wins over the file. A long scan sets [gate] timeout in the file or this input, and timeout-minutes above it plus the upload. Out of time, the gate fails with no decision (CLI exit 2). Read by the gate, and by gate status, which waits 20m at most. gate false does not wait'
     required: false
-    default: '5h30m'
+  config:
+    description: 'Gate: path to the config file, passed as --config to analyzer scan gate; the step fails when it does not exist. Unset, the default: the CLI reads exein-ci-config.toml in the workspace when there is one. Needs CLI v1.2.0 or later'
+    required: false
+
+  # Pull request comment
+  pr-comment:
+    description: "Gate: on a pull_request event, post the gate's result as a comment on the pull request, one per object, updated on each run. false turns it off. Needs the pull-requests: write permission; a comment that fails only warns"
+    required: false
+    default: 'true'
+  github-token:
+    description: 'Token the gate comments on the pull request with, files the issue of issue-on-fail with, and pushes the reports of commit-reports with. Defaults to the workflow token'
+    required: false
+    default: '${{ github.token }}'
+
+  # Issue when the gate fails
+  issue-on-fail:
+    description: "Gate: when the gate fails, open an issue in this repository with the gate's Markdown report, or comment on the object's open one; when it passes, comment on that issue and close it. Only from a protected branch or a tag, never on a pull request event, and only in a private repository unless public-issues is true. A gate with no decision (CLI exit 2) files nothing. Needs the issues: write permission; an issue that cannot be filed only warns"
+    required: false
+    default: 'false'
+  issue-label:
+    description: 'Gate: the label of the issue of issue-on-fail; the gate finds the open issue by it'
+    required: false
+    default: 'exein-gate'
+  public-issues:
+    description: 'Gate: let issue-on-fail file its issue in a public repository too, where it shows the blocking CVEs to anyone'
+    required: false
+    default: 'false'
+
+  # Reports committed to a branch
+  commit-reports:
+    description: "Gate: on a decision (CLI exit 0 or 1), commit the gate's reports (report.md, the JUnit report when junit is set, scan.json, the SBOM, the VEX and the PDF report) to reports-branch under <object-key>/tags/<label>/ for a run on a tag (gateway-firmware/tags/v2.4.0/), else under <object-key>/<label>/ (gateway-firmware/main/), with [skip ci]. Tags get their own directory so a branch named like a tag cannot overwrite a release's evidence. A rerun with the same files commits nothing. Only in a private repository unless public-reports is true. Needs the contents: write permission; a push that fails only warns"
+    required: false
+    default: 'false'
+  reports-branch:
+    description: 'Gate: the branch commit-reports pushes to, made on the first push with no history of its own. Not a branch your workflows build'
+    required: false
+    default: 'exein-reports'
+  public-reports:
+    description: 'Gate: let commit-reports push in a public repository too, where the branch shows the blocking CVEs, the SBOM and the VEX to anyone'
+    required: false
+    default: 'false'
 
 outputs:
   scan-id:
@@ -79,7 +148,19 @@ outputs:
   cve-counts:
     description: 'Gate: the CVE counts per severity, as JSON'
   blocking:
-    description: 'Gate: number of reachable + unresolved CVEs at fail-on or above; empty when the scan has no counts'
+    description: 'Gate: number of reachable + unresolved CVEs at fail-on or above, or of fix-now CVEs with fail-on fix-now; empty when the scan has no counts, or with fail-on fix-now when the server sends no fix-now count'
+  fix-now:
+    description: 'Gate: number of fix-now CVEs (reachable and dangerous: in CISA KEV or above the EPSS threshold), at any fail-on; empty when the server sends no fix-now count'
+  ignored:
+    description: 'Gate: number of CVEs the ignore list of exein-ci-config.toml cleared, which would have blocked otherwise; blocking counts after it. Empty from a CLI that sends no ignore list'
+  new:
+    description: 'Gate with fail-on-new: number of CVEs in the scan and not in base-scan, at any severity. Empty when no comparison ran'
+  fixed:
+    description: 'Gate with fail-on-new: number of CVEs in base-scan and no longer in the scan. Empty when no comparison ran'
+  remaining:
+    description: 'Gate with fail-on-new: number of CVEs in both scans. Empty when no comparison ran'
+  new-blocking:
+    description: 'Gate with fail-on-new: number of new CVEs at fail-on-new or above that are reachable or unresolved, the ones that fail the gate. Empty when no comparison ran'
   scan-status:
     description: 'Gate and gate status: the status of the scan: pending, in-progress, success, error or canceled'
   finished:

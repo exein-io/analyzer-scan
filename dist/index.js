@@ -31786,10 +31786,26 @@ const external_readline_namespaceObject = require("readline");
 /** The image types the Analyzer CLI scans. */
 const SCAN_TYPES = ['docker', 'linux'];
 const FAIL_ON_SEVERITIES = ['critical', 'high', 'medium', 'low'];
-/** The values of `fail-on`: the lowest severity that blocks, or `none`, which only reports. */
-const FAIL_ON_VALUES = [...FAIL_ON_SEVERITIES, 'none'];
+/**
+ * The values of `fail-on`: the lowest severity that blocks, `fix-now`, where any fix-now CVE blocks (a CLI and
+ * server that send the fix-now count), or `none`, which only reports.
+ */
+const FAIL_ON_VALUES = [...FAIL_ON_SEVERITIES, 'fix-now', 'none'];
+/**
+ * What `fail-on` gates on when neither the input nor a config file sets it: the fix-now CVEs (RFC D6, ADR D-083).
+ * The action passes it to the CLI itself, since the bare CLI defaults to `critical`. v2 gated on `critical`, which
+ * still works when set.
+ */
+const DEFAULT_FAIL_ON = 'fix-now';
+/** The file the CLI finds in its working directory, the repository's gate policy (CLI v1.2.0). */
+const CI_CONFIG_FILE = 'exein-ci-config.toml';
+/**
+ * How long the step waits when `timeout` is unset: 1h, the CLI's default too. A long scan sets `[gate] timeout` in
+ * exein-ci-config.toml, or the `timeout` input.
+ */
+const DEFAULT_TIMEOUT_SECONDS = 3_600;
 /** The Analyzer CLI release this major of the action is built for. */
-const DEFAULT_CLI_VERSION = 'v1.1.0';
+const DEFAULT_CLI_VERSION = 'v1.2.0';
 function parseMode(value) {
     switch (value.trim().toLowerCase()) {
         case '':
@@ -31807,6 +31823,8 @@ function parseMode(value) {
 const REMOVED_DOWNLOAD_INPUTS = ['download-report', 'download-sbom'];
 const REMOVED_DOWNLOADS_MESSAGE = "download-report and download-sbom were removed in v2: use gate: 'true' with fail-on: none, " +
     'which waits for the scan and downloads the SBOM, VEX and report without failing on CVEs';
+/** The version of the scan, which `scan new` records. */
+const VERSION_INPUTS = ['label', 'commit', 'digest'];
 /** The inputs of an upload, which `gate: status` refuses. */
 const UPLOAD_INPUTS = [
     'object-id',
@@ -31815,7 +31833,46 @@ const UPLOAD_INPUTS = [
     'scan-type',
     'file-path',
     'build-vex',
+    ...VERSION_INPUTS,
 ];
+/** `find-timeout`: a duration, or `0` (or `0s`, as the CLI takes it), which looks once. In seconds. */
+function parseFindTimeout(value) {
+    const v = value.trim();
+    if (v && /^(?:0+h)?(?:0+m)?(?:0+s)?$|^0+$/.test(v)) {
+        return 0;
+    }
+    try {
+        return parseDuration(value);
+    }
+    catch {
+        throw new Error(`Invalid find-timeout "${value}". Use a duration such as 2m or 90s, or 0 to look once`);
+    }
+}
+/**
+ * `gate: true` with `object-key` and neither `file-path` nor `scan-type`: gate the latest scan of the object, of
+ * the commit, that another job uploaded.
+ */
+function parseLatest(getInput, defaults) {
+    if (getInput('object-id')) {
+        throw new Error('Set object-id or object-key, not both');
+    }
+    for (const name of ['object-name', 'build-vex', 'digest']) {
+        if (getInput(name)) {
+            throw new Error(`${name} goes with the upload of an image. Without file-path and scan-type, the gate gates the latest scan of object-key, and uploads nothing`);
+        }
+    }
+    const label = getInput('label').trim();
+    const commit = getInput('commit').trim();
+    const findTimeout = getInput('find-timeout').trim();
+    const defaultCommit = commit ? undefined : defaults.headSha;
+    return {
+        objectKey: getInput('object-key'),
+        ...(label ? { label } : {}),
+        ...(commit ? { commit } : {}),
+        ...(defaultCommit ? { defaultCommit } : {}),
+        ...(findTimeout ? { findTimeoutSeconds: parseFindTimeout(findTimeout) } : {}),
+    };
+}
 /** `5h30m`, `90m`, `45s`: hours, minutes and seconds, in that order, each optional. In seconds. */
 function parseDuration(value) {
     const match = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(value.trim());
@@ -31851,10 +31908,10 @@ function parseObject(getInput, mode) {
         return name ? { key, name } : { key };
     }
     throw new Error(mode === 'gate'
-        ? 'The gate needs object-id or object-key, to upload an image, or scan-id, to gate a scan made earlier'
+        ? 'The gate needs object-id or object-key, to upload an image, scan-id, to gate a scan made earlier, or object-key alone, to gate the latest scan of the object'
         : 'Set object-id or object-key: the object to upload the image to');
 }
-function parseUpload(getInput, mode) {
+function parseUpload(getInput, mode, defaults) {
     const object = parseObject(getInput, mode);
     const scanType = getInput('scan-type', { required: true });
     if (!SCAN_TYPES.includes(scanType)) {
@@ -31862,21 +31919,49 @@ function parseUpload(getInput, mode) {
         throw new Error(`Invalid scan-type "${scanType}". Must be one of: ${SCAN_TYPES.join(', ')}${v1}`);
     }
     const buildVex = getInput('build-vex');
+    const [label, commit, digest] = VERSION_INPUTS.map((name) => getInput(name).trim());
+    // The pull request's head is the default of commit, so an explicit commit replaces it.
+    const defaultCommit = commit ? undefined : defaults.headSha;
     return {
         object,
         scanType: scanType,
         filePath: getInput('file-path', { required: true }),
         ...(buildVex ? { buildVex } : {}),
+        ...(label ? { label } : {}),
+        ...(commit ? { commit } : {}),
+        ...(digest ? { digest } : {}),
+        ...(defaultCommit ? { defaultCommit } : {}),
     };
 }
 function parseFailOn(value) {
-    const failOn = (value || 'critical').toLowerCase();
+    const failOn = value.trim().toLowerCase();
+    if (!failOn) {
+        return undefined;
+    }
     if (!FAIL_ON_VALUES.includes(failOn)) {
         throw new Error(`Invalid fail-on "${failOn}". Must be one of: ${FAIL_ON_VALUES.join(', ')}`);
     }
     return failOn;
 }
-function parseInputs(getInput) {
+/** `fail-on-new` and `base-scan`, which go together: both set, or neither. */
+function parseComparison(getInput) {
+    const failOnNew = getInput('fail-on-new').trim().toLowerCase();
+    const baseScan = getInput('base-scan').trim();
+    if (!failOnNew && !baseScan) {
+        return undefined;
+    }
+    if (!failOnNew) {
+        throw new Error('base-scan needs fail-on-new, the lowest severity of a new CVE that fails the gate');
+    }
+    if (!baseScan) {
+        throw new Error('fail-on-new needs base-scan, the scan to compare with');
+    }
+    if (!FAIL_ON_SEVERITIES.includes(failOnNew)) {
+        throw new Error(`Invalid fail-on-new "${failOnNew}". Must be one of: ${FAIL_ON_SEVERITIES.join(', ')}`);
+    }
+    return { failOnNew: failOnNew, baseScan };
+}
+function parseInputs(getInput, defaults = {}) {
     if (REMOVED_DOWNLOAD_INPUTS.some((name) => getInput(name).trim().toLowerCase() === 'true')) {
         throw new Error(REMOVED_DOWNLOADS_MESSAGE);
     }
@@ -31888,7 +31973,7 @@ function parseInputs(getInput) {
     };
     const scanId = getInput('scan-id');
     // gate: false does not wait, so it does not read the timeout.
-    const timeoutSeconds = () => parseDuration(getInput('timeout') || '5h30m');
+    const timeoutSeconds = () => getInput('timeout').trim() ? parseDuration(getInput('timeout')) : DEFAULT_TIMEOUT_SECONDS;
     if (mode === 'status') {
         if (!scanId) {
             throw new Error('gate: status needs scan-id, the scan to check');
@@ -31900,19 +31985,45 @@ function parseInputs(getInput) {
         return { ...common, mode, scanId, timeoutSeconds: timeoutSeconds() };
     }
     if (mode === 'gate') {
-        const gate = {
-            ...common,
-            mode,
-            failOn: parseFailOn(getInput('fail-on')),
-            timeoutSeconds: timeoutSeconds(),
-        };
+        const gate = { ...common, mode };
+        // fail-on and timeout only when set, so the config file can set them: a flag wins over the file.
+        const failOn = parseFailOn(getInput('fail-on'));
+        if (failOn) {
+            gate.failOn = failOn;
+        }
+        if (getInput('timeout').trim()) {
+            gate.timeoutSeconds = parseDuration(getInput('timeout'));
+        }
+        const config = getInput('config').trim();
+        if (config) {
+            gate.config = config;
+        }
+        const comparison = parseComparison(getInput);
+        if (comparison) {
+            gate.comparison = comparison;
+        }
+        const junit = getInput('junit').trim();
+        if (junit) {
+            gate.junit = junit;
+        }
+        const markdown = getInput('markdown').trim();
+        if (markdown) {
+            gate.markdown = markdown;
+        }
+        const byKey = getInput('object-key') && !getInput('file-path') && !getInput('scan-type');
+        if (!byKey && getInput('find-timeout')) {
+            throw new Error('find-timeout goes with the gate of the latest scan of object-key: without file-path, scan-type and scan-id');
+        }
         if (!scanId) {
-            return { ...gate, target: parseUpload(getInput, mode) };
+            return {
+                ...gate,
+                target: byKey ? parseLatest(getInput, defaults) : parseUpload(getInput, mode, defaults),
+            };
         }
         if (getInput('object-id') || getInput('object-key') || getInput('object-name')) {
             throw new Error('Set object-id or object-key (with object-name) to upload an image, or scan-id to gate a scan made earlier, not both');
         }
-        for (const name of ['build-vex', 'file-path', 'scan-type']) {
+        for (const name of ['build-vex', 'file-path', 'scan-type', ...VERSION_INPUTS]) {
             if (getInput(name)) {
                 throw new Error(`${name} goes with the upload of an image, not with scan-id`);
             }
@@ -31922,7 +32033,40 @@ function parseInputs(getInput) {
     if (scanId) {
         throw new Error('scan-id names a scan made earlier, for gate: true or status, so it does not go with gate: false');
     }
-    return { ...common, mode, upload: parseUpload(getInput, mode) };
+    return { ...common, mode, upload: parseUpload(getInput, mode, defaults) };
+}
+/** A `true` or `false` input, in any case; `fallback` when empty. */
+function parseBoolean(getInput, name, fallback) {
+    const raw = getInput(name).trim();
+    switch (raw.toLowerCase()) {
+        case '':
+            return fallback;
+        case 'true':
+            return true;
+        case 'false':
+            return false;
+        default:
+            throw new Error(`Invalid ${name} "${raw}". Must be true or false`);
+    }
+}
+/** `pr-comment`: whether the gate comments on the pull request it runs for. On by default. */
+function parsePrComment(getInput) {
+    return parseBoolean(getInput, 'pr-comment', true);
+}
+/** The label of the gate's issue when `issue-label` is empty, as in the GitLab template and the Jenkinsfile. */
+const DEFAULT_ISSUE_LABEL = 'exein-gate';
+/** The branch `commit-reports` pushes to when `reports-branch` is empty. */
+const DEFAULT_REPORTS_BRANCH = 'exein-reports';
+/** `issue-on-fail`, `commit-reports` and the inputs that go with them. Read only by the gate. */
+function parseGateOutputs(getInput) {
+    return {
+        issueOnFail: parseBoolean(getInput, 'issue-on-fail', false),
+        issueLabel: getInput('issue-label').trim() || DEFAULT_ISSUE_LABEL,
+        publicIssues: parseBoolean(getInput, 'public-issues', false),
+        commitReports: parseBoolean(getInput, 'commit-reports', false),
+        reportsBranch: getInput('reports-branch').trim() || DEFAULT_REPORTS_BRANCH,
+        publicReports: parseBoolean(getInput, 'public-reports', false),
+    };
 }
 
 ;// CONCATENATED MODULE: ./src/analyzer.ts
@@ -31930,6 +32074,86 @@ function parseInputs(getInput) {
 
 
 
+const FIX_NOW_SEVERITIES = ['critical', 'high', 'medium', 'low', 'unknown'];
+/** One fix-now body: a bare number is the total, with no split; a split keeps only the severities that are numbers. */
+function readFixNow(body) {
+    if (typeof body === 'number') {
+        return { total: body };
+    }
+    if (!body || typeof body !== 'object') {
+        return undefined;
+    }
+    const split = body;
+    if (typeof split.total !== 'number') {
+        return undefined;
+    }
+    const fixNow = { total: split.total };
+    for (const sev of FIX_NOW_SEVERITIES) {
+        const n = split[sev];
+        if (typeof n === 'number') {
+            fixNow[sev] = n;
+        }
+    }
+    return fixNow;
+}
+/** The fix-now count of the counts, when the server sends one; a bare number has no split. */
+function fixNowCount(counts) {
+    return readFixNow(counts['fix-now']) ?? readFixNow(counts.fix_now);
+}
+function readTotal(value) {
+    if (typeof value === 'number') {
+        return value;
+    }
+    const total = value?.total;
+    return typeof total === 'number' ? total : undefined;
+}
+/** The comparison of the gate's report, when it ran one; undefined when there is none or it names no base scan. */
+function readComparison(body) {
+    if (!body || typeof body !== 'object') {
+        return undefined;
+    }
+    const c = body;
+    if (typeof c['base-scan'] !== 'string' || !c['base-scan']) {
+        return undefined;
+    }
+    const counts = { baseScan: c['base-scan'] };
+    for (const list of ['new', 'fixed', 'remaining']) {
+        const total = readTotal(c[list]);
+        if (total !== undefined) {
+            counts[list] = total;
+        }
+    }
+    if (typeof c['blocking-new'] === 'number') {
+        counts.blockingNew = c['blocking-new'];
+    }
+    if (typeof c['blocking-new-before-ignores'] === 'number') {
+        counts.blockingNewBeforeIgnores = c['blocking-new-before-ignores'];
+    }
+    const failOnNew = c['fail-on-new'];
+    if (FAIL_ON_SEVERITIES.includes(failOnNew)) {
+        counts.failOnNew = failOnNew;
+    }
+    const reason = c['not-compared-reason'];
+    if (typeof reason === 'string' && reason) {
+        counts.notComparedReason = reason;
+    }
+    return counts;
+}
+/** The report's ignored CVEs, read leniently: none from an older CLI, and only entries with an id. */
+function readIgnored(report) {
+    if (!Array.isArray(report.ignored)) {
+        return [];
+    }
+    return report.ignored
+        .filter((e) => !!e && typeof e === 'object' && typeof e.id === 'string')
+        .map((e) => ({
+        id: e.id,
+        reason: typeof e.reason === 'string' ? e.reason : '',
+        expires: typeof e.expires === 'string' ? e.expires : '',
+        components: Array.isArray(e.components) ? e.components.filter((c) => typeof c === 'string') : [],
+        rule: typeof e.rule === 'string' ? e.rule : '',
+    }));
+}
 /** Done; for `scan gate`, the gate passed. */
 const EXIT_DONE = 0;
 /** `scan gate` only: the gate failed. */
@@ -31946,14 +32170,21 @@ class CliError extends Error {
 function cliEnv(apiKey, apiUrl) {
     return { ANALYZER_API_KEY: apiKey, ANALYZER_URL: apiUrl.replace(/\/+$/, '') };
 }
+/** The environment without the step's inputs, which the runner passes as `INPUT_*` variables. */
+function withoutInputs(env) {
+    return Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('INPUT_')));
+}
 /**
- * Runs the CLI at `analyzerPath`. Its stderr is its progress, passed to `log` line by line as it comes, so
- * a wait of hours shows in the job log. Its stdout is kept for the JSON document it ends with.
+ * Runs the CLI at `analyzerPath`, in `cwd` (the action's own by default). Its stderr is its progress, passed to
+ * `log` line by line as it comes, so a wait of hours shows in the job log. Its stdout is kept for the JSON
+ * document it ends with.
  */
-function spawnCli(analyzerPath, log) {
+function spawnCli(analyzerPath, log, cwd) {
     return ({ args, env, timeoutSeconds }) => new Promise((resolve, reject) => {
         const child = (0,external_child_process_namespaceObject.spawn)(analyzerPath, args, {
-            env: { ...process.env, ...env },
+            ...(cwd ? { cwd } : {}),
+            // Without the step's inputs (`INPUT_*`), so the CLI never sees the github-token.
+            env: { ...withoutInputs(process.env), ...env },
             stdio: ['ignore', 'pipe', 'pipe'],
         });
         let stopped;
@@ -32024,11 +32255,20 @@ function scanNewArgs(upload) {
         '--type',
         upload.scanType,
         ...(upload.buildVex ? ['--vex', external_path_namespaceObject.resolve(upload.buildVex)] : []),
+        ...(upload.label ? ['--label', upload.label] : []),
+        ...(upload.commit ? ['--commit', upload.commit] : []),
+        ...(upload.digest ? ['--digest', upload.digest] : []),
     ];
 }
-/** `analyzer scan new`: uploads the image, which starts a scan. The runner stops it after `timeoutSeconds`. */
-async function scanNew(cli, env, upload, timeoutSeconds) {
-    const { json } = await run(cli, env, scanNewArgs(upload), [EXIT_DONE], timeoutSeconds);
+/**
+ * `analyzer scan new`: uploads the image, which starts a scan. The runner stops it after `timeoutSeconds`. With
+ * `config`, passed as `--config` (CLI v1.2.0), the CLI checks that config file before it uploads anything.
+ */
+async function scanNew(cli, env, upload, timeoutSeconds, config) {
+    // CLI v1.2.0 and later read the commit from GITHUB_SHA; v1.1.0 ignores it.
+    const newEnv = upload.defaultCommit ? { ...env, GITHUB_SHA: upload.defaultCommit } : env;
+    const args = [...scanNewArgs(upload), ...(config ? ['--config', config] : [])];
+    const { json } = await run(cli, newEnv, args, [EXIT_DONE], timeoutSeconds);
     const scan = json;
     if (typeof scan.id !== 'string') {
         throw new CliError(EXIT_DONE, `analyzer scan new printed no scan id: ${JSON.stringify(json)}`);
@@ -32047,19 +32287,31 @@ async function scanStatus(cli, env, scanId, timeoutSeconds) {
     }
     return scan;
 }
-function scanGateArgs({ scanId, failOn, timeoutSeconds, outDir }) {
-    // Whole seconds, so the CLI reads the duration exactly as the action did.
+function targetArgs(target) {
+    if ('scanId' in target) {
+        return ['--scan', target.scanId];
+    }
+    return [
+        '--object-key',
+        target.objectKey,
+        ...(target.commit ? ['--commit', target.commit] : []),
+        ...(target.label ? ['--label', target.label] : []),
+        ...(target.findTimeoutSeconds !== undefined ? ['--find-timeout', `${target.findTimeoutSeconds}s`] : []),
+    ];
+}
+function scanGateArgs({ target, failOn, config, comparison, junit, markdown, timeoutSeconds, outDir, }) {
     return [
         'scan',
         'gate',
-        '--scan',
-        scanId,
-        '--fail-on',
-        failOn,
-        '--timeout',
-        `${timeoutSeconds}s`,
-        '--out-dir',
-        outDir,
+        ...targetArgs(target),
+        ...(config ? ['--config', config] : []),
+        ...(failOn ? ['--fail-on', failOn] : []),
+        // Whole seconds, so the CLI reads the duration exactly as the action did.
+        ...(timeoutSeconds !== undefined ? ['--timeout', `${timeoutSeconds}s`] : []),
+        ...(outDir ? ['--out-dir', outDir] : []),
+        ...(comparison ? ['--fail-on-new', comparison.failOnNew, '--base-scan', comparison.baseScan] : []),
+        ...(junit ? ['--junit', external_path_namespaceObject.resolve(junit)] : []),
+        ...(markdown ? ['--markdown', external_path_namespaceObject.resolve(markdown)] : []),
     ];
 }
 /**
@@ -32067,7 +32319,10 @@ function scanGateArgs({ scanId, failOn, timeoutSeconds, outDir }) {
  * and decides. The exit code is the decision, so `passed` follows it.
  */
 async function scanGate(cli, env, args) {
-    const { code, json } = await run(cli, env, scanGateArgs(args), [EXIT_DONE, EXIT_GATE_FAILED]);
+    // By object key, the CLI reads the commit from GITHUB_SHA, as scan new does, so both jobs name one commit.
+    const { target } = args;
+    const gateEnv = 'objectKey' in target && target.defaultCommit ? { ...env, GITHUB_SHA: target.defaultCommit } : env;
+    const { code, json } = await run(cli, gateEnv, scanGateArgs(args), [EXIT_DONE, EXIT_GATE_FAILED]);
     const report = json;
     if (typeof report.passed !== 'boolean' || !Array.isArray(report.failures)) {
         throw new CliError(code, `analyzer scan gate printed no decision: ${JSON.stringify(json)}`);
@@ -32132,6 +32387,204 @@ function installAnalyzerCli(version, apiKey, apiUrl, info) {
     external_fs_namespaceObject.chmodSync(analyzerPath, 0o755);
     info(`Analyzer CLI installed at ${analyzerPath}`);
     return analyzerPath;
+}
+
+;// CONCATENATED MODULE: ./src/comment.ts
+/**
+ * The comment on the pull request: one per pull request and object, found again by a hidden marker and
+ * updated on each run. Posted with the workflow's own token, by GitHub's REST API.
+ */
+/** The events whose payload names a pull request to comment on. */
+const PR_EVENTS = ['pull_request', 'pull_request_target'];
+/** GitHub refuses a comment body longer than this. */
+const MAX_COMMENT_LENGTH = 65_536;
+/** The authors whose comments with the marker the action takes over: no outside contributor. */
+const TRUSTED_ASSOCIATIONS = ['OWNER', 'MEMBER', 'COLLABORATOR'];
+/**
+ * A comment the action may update: one by a bot, as with the workflow token, or by someone with write access,
+ * as with a personal token. Anyone can paste the marker, so a comment by anyone else is never adopted.
+ */
+function isOwnComment(c) {
+    return c.user?.type === 'Bot' || TRUSTED_ASSOCIATIONS.includes(c.author_association ?? '');
+}
+/** The hidden line that tells this comment from the others: one per object, so each scan step keeps its own. */
+function commentMarker(key) {
+    // An HTML comment ends at `--`, so the key is percent-encoded, a hyphen before another hyphen too. Encoding
+    // keeps two keys apart, where replacing their characters would give both one marker and one comment.
+    const safe = encodeURIComponent(key).replace(/-(?=-)/g, '%2D');
+    return `<!-- exein-analyzer-scan:${safe} -->`;
+}
+/** The number of the pull request of the event, or undefined outside a pull request event. */
+function pullRequestNumber(eventName, payload) {
+    if (!PR_EVENTS.includes(eventName)) {
+        return undefined;
+    }
+    const number = payload?.pull_request?.number;
+    return typeof number === 'number' ? number : undefined;
+}
+/** The head commit of the pull request of the event, or undefined outside a pull request event. */
+function pullRequestHeadSha(eventName, payload) {
+    if (!PR_EVENTS.includes(eventName)) {
+        return undefined;
+    }
+    const sha = payload?.pull_request?.head
+        ?.sha;
+    return typeof sha === 'string' && sha ? sha : undefined;
+}
+/** The marker first, so the comment is found again; the body cut to what GitHub takes. */
+function commentBody(key, body, footer) {
+    const head = `${commentMarker(key)}\n`;
+    const tail = footer ? `\n${footer}\n` : '';
+    const room = MAX_COMMENT_LENGTH - head.length - tail.length;
+    const cut = '\n\n(cut to fit a comment: the job summary has it all)\n';
+    // A cut inside the folded list of ignored CVEs closes it, or the notice and the footer would fold away too.
+    const close = '\n\n</details>\n';
+    let end = room - cut.length - close.length;
+    // Never between the two halves of a surrogate pair, which would leave a lone surrogate in the comment.
+    if (/[\uD800-\uDBFF]/.test(body.charAt(end - 1))) {
+        end--;
+    }
+    if (body.length <= room) {
+        return head + body + tail;
+    }
+    const kept = body.slice(0, end);
+    // Only the tags on a line of their own, as the summary writes them: an object key or a CVE id may hold the text.
+    const open = (kept.match(/^<details>$/gm) ?? []).length > (kept.match(/^<\/details>$/gm) ?? []).length;
+    return head + kept + (open ? close : '') + cut + tail;
+}
+/**
+ * Updates the comment that carries the marker of `key`, or makes it. With `sha`, the commit the run gated,
+ * skips when the pull request has moved on, so a run that ends late does not cover a newer run's result.
+ */
+async function upsertComment(api, issueNumber, key, body, sha) {
+    if (sha) {
+        const head = await api.headSha(issueNumber);
+        if (head && head !== sha) {
+            return 'skipped';
+        }
+    }
+    const marker = commentMarker(key);
+    const comments = await api.listComments(issueNumber);
+    const previous = comments.find((c) => c.body?.startsWith(marker) && isOwnComment(c));
+    if (previous) {
+        await api.updateComment(previous.id, body);
+        return 'updated';
+    }
+    await api.createComment(issueNumber, body);
+    return 'created';
+}
+/** The longest list of comments read: 100 pages of 100. */
+const MAX_PAGES = 100;
+/** How long one request to GitHub may take, so an API that hangs does not hold the step. */
+const REQUEST_TIMEOUT_MS = 30_000;
+/** GitHub's REST API by `fetch`, with the token in a header, so the action needs no client library. */
+function githubRequest(token, doFetch = fetch) {
+    return async (method, url, body) => {
+        const res = await doFetch(url, {
+            method,
+            headers: {
+                Accept: 'application/vnd.github+json',
+                Authorization: `Bearer ${token}`,
+                'X-GitHub-Api-Version': '2022-11-28',
+                'User-Agent': 'exein-analyzer-scan',
+                ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+            },
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+        if (!res.ok) {
+            const text = (await res.text().catch(() => '')).slice(0, 300);
+            throw new GitHubApiError(res.status, `${method} ${url} answered ${res.status}${text ? `: ${text}` : ''}`);
+        }
+        return method === 'GET' ? res.json() : res.json().catch(() => undefined);
+    };
+}
+/** GitHub's REST API for issue comments. */
+function restCommentApi({ apiUrl, repository, token, fetch: doFetch = fetch, }) {
+    const repo = `${apiUrl.replace(/\/+$/, '')}/repos/${repository}`;
+    const base = `${repo}/issues`;
+    const pulls = `${repo}/pulls`;
+    const request = githubRequest(token, doFetch);
+    return {
+        async listComments(issueNumber) {
+            const all = [];
+            for (let page = 1; page <= MAX_PAGES; page++) {
+                const batch = (await request('GET', `${base}/${issueNumber}/comments?per_page=100&page=${page}`));
+                all.push(...batch);
+                if (batch.length < 100) {
+                    break;
+                }
+            }
+            return all;
+        },
+        async createComment(issueNumber, body) {
+            await request('POST', `${base}/${issueNumber}/comments`, { body });
+        },
+        async headSha(pullNumber) {
+            const pr = (await request('GET', `${pulls}/${pullNumber}`));
+            return typeof pr.head?.sha === 'string' ? pr.head.sha : undefined;
+        },
+        async updateComment(commentId, body) {
+            await request('PATCH', `${base}/comments/${commentId}`, { body });
+        },
+    };
+}
+class GitHubApiError extends Error {
+    status;
+    constructor(status, message) {
+        super(message);
+        this.status = status;
+        this.name = 'GitHubApiError';
+    }
+}
+/** The warning for a comment that failed. The step goes on. */
+function commentWarning(err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const hint = err instanceof GitHubApiError && (err.status === 401 || err.status === 403 || err.status === 404)
+        ? ". The token needs the pull-requests: write permission; a pull request from a fork gets a read-only token. Set pr-comment: 'false' to turn the comment off"
+        : '';
+    return `Could not comment on the pull request: ${message}${hint}`;
+}
+/** The comment on the pull request of the event, or undefined when there is none to post. */
+function prCommenter({ enabled, payload, env, getInput, log, setSecret, fetch, }) {
+    const prNumber = pullRequestNumber(env.GITHUB_EVENT_NAME, payload);
+    if (!enabled || prNumber === undefined) {
+        return undefined;
+    }
+    const token = getInput('github-token');
+    const repository = env.GITHUB_REPOSITORY;
+    if (!token) {
+        log.warning('No github-token, so the gate does not comment on the pull request');
+        return undefined;
+    }
+    if (!repository) {
+        log.warning('No GITHUB_REPOSITORY, so the gate does not comment on the pull request');
+        return undefined;
+    }
+    setSecret(token);
+    const api = restCommentApi({
+        apiUrl: env.GITHUB_API_URL || 'https://api.github.com',
+        repository,
+        token,
+        ...(fetch ? { fetch } : {}),
+    });
+    const { GITHUB_SERVER_URL, GITHUB_RUN_ID } = env;
+    const sha = pullRequestHeadSha(env.GITHUB_EVENT_NAME, payload);
+    const run = GITHUB_SERVER_URL && GITHUB_RUN_ID
+        ? `[run ${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${repository}/actions/runs/${GITHUB_RUN_ID})`
+        : 'the latest run';
+    const footer = `<sub>From ${run}${sha ? ` on ${sha.slice(0, 7)}` : ''}. Updated on each run.</sub>`;
+    return async (key, body) => {
+        try {
+            const done = await upsertComment(api, prNumber, key, commentBody(key, body, footer), sha);
+            log.info(done === 'skipped'
+                ? `Pull request #${prNumber} moved on from ${sha}, so the gate leaves its comment to the newer run`
+                : `Comment on pull request #${prNumber} ${done}`);
+        }
+        catch (err) {
+            log.warning(commentWarning(err));
+        }
+    };
 }
 
 ;// CONCATENATED MODULE: ./src/gate.ts
@@ -32208,32 +32661,103 @@ async function runMode(inputs, deps) {
     }
 }
 /**
- * `gate: true`: uploads the image (or takes a scan made earlier), then runs `analyzer scan gate`, which waits
- * until the scan finishes and its CVE classification settles, downloads the SBOM, VEX and report, and decides.
+ * Whether a `cli-version` such as `v1.1.0` is older than v1.2.0, the first CLI that reads `exein-ci-config.toml`.
+ * A version it can't parse counts as recent enough: the CLI refuses what it doesn't know.
+ */
+function readsNoConfigFile(cliVersion) {
+    const m = /^v?(\d+)\.(\d+)\.\d+/.exec(cliVersion);
+    if (!m)
+        return false;
+    const [major, minor] = [Number(m[1]), Number(m[2])];
+    return major < 1 || (major === 1 && minor < 2);
+}
+/**
+ * The config file and `fail-on` of the gate. A `config` input that names no file throws. With no `fail-on` input
+ * and no config file (the input, `ANALYZER_CI_CONFIG`, or `exein-ci-config.toml` in the workspace), the action
+ * passes `fail-on fix-now` itself, its default since v3, over the bare CLI's `critical`. Otherwise it leaves
+ * `fail-on` unset, so the CLI reads it from the file, or the input wins over the file.
+ */
+function resolveGateConfig(inputs, deps) {
+    const resolved = {};
+    if (inputs.config) {
+        const file = external_path_namespaceObject.resolve(deps.workdir, inputs.config);
+        if (!deps.fileExists(file)) {
+            throw new Error(`config: ${inputs.config} does not exist (looked for ${file})`);
+        }
+        resolved.config = file;
+    }
+    const hasFile = resolved.config !== undefined ||
+        !!deps.configEnv ||
+        deps.fileExists(external_path_namespaceObject.join(deps.workdir, CI_CONFIG_FILE));
+    // Without --fail-on, an older CLI would gate on its own default (critical) and never read the file: weaker
+    // than the file asks, without a word. Stop before the upload instead.
+    if (hasFile && readsNoConfigFile(inputs.cliVersion)) {
+        throw new Error(`cli-version ${inputs.cliVersion} does not read ${CI_CONFIG_FILE}, which this run has (config input, ` +
+            `ANALYZER_CI_CONFIG or the workspace). Use cli-version v1.2.0 or later, or remove the file.`);
+    }
+    if (inputs.failOn) {
+        resolved.failOn = inputs.failOn;
+    }
+    else if (!hasFile) {
+        resolved.failOn = DEFAULT_FAIL_ON;
+    }
+    return { ...resolved, hasFile };
+}
+/**
+ * `gate: true`: uploads the image (or takes a scan made earlier, or the latest scan of an object key's commit),
+ * then runs `analyzer scan gate`, which waits until the scan finishes and its CVE classification settles,
+ * downloads the SBOM, VEX and report, and decides.
  */
 async function runGate(inputs, deps) {
-    const deadline = new Deadline(deps, inputs.timeoutSeconds);
+    const waitSeconds = inputs.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
+    const deadline = new Deadline(deps, waitSeconds);
     const env = cliEnv(inputs.apiKey, inputs.apiUrl);
+    const { target } = inputs;
+    // The comment's key: the object as the inputs name it. With scan-id, the object of the scan, once known.
+    let key = 'scanId' in target ? undefined : 'objectKey' in target ? target.objectKey : objectName(target);
     let link;
     try {
-        let scanId;
-        if ('scanId' in inputs.target) {
-            scanId = inputs.target.scanId;
-            deps.setOutput('scan-id', scanId);
+        // Before the upload, so a config input that names no file costs nothing.
+        const { hasFile, ...gateConfig } = resolveGateConfig(inputs, deps);
+        let gateTarget;
+        // Without the timeout input, a config file sets the timeout: then no --timeout is passed, the step still stops
+        // an upload after the default, and the CLI's own timeout counts from the gate's start. With neither, the
+        // action keeps its default counted from the step's start, as the CLI's 1h plus the upload could pass the
+        // job's timeout.
+        const passTimeout = inputs.timeoutSeconds !== undefined || !hasFile;
+        const timeLeft = (left) => (passTimeout ? left : undefined);
+        let timeoutSeconds;
+        if ('scanId' in target) {
+            gateTarget = target;
+            deps.setOutput('scan-id', target.scanId);
+            timeoutSeconds = timeLeft(deadline.secondsLeft(target.scanId));
+        }
+        else if ('objectKey' in target) {
+            // The CLI finds the scan, and its report names it. Nothing ran before, so the whole timeout is left.
+            gateTarget = target;
+            timeoutSeconds = passTimeout ? waitSeconds : undefined;
+            // Said in the log, since an empty file-path and scan-type pick this mode.
+            deps.log.info(`No file-path or scan-type, so nothing is uploaded: gating the latest scan of object-key ${target.objectKey}` +
+                `${target.commit ? ` of commit ${target.commit}` : ' of this commit'}`);
         }
         else {
             // The timeout counts the upload, so the runner stops an upload that stalls.
-            const made = await scanNew(deps.cli, env, inputs.target, inputs.timeoutSeconds);
+            // With the config input, scan new checks that file before it uploads, as it does a discovered one.
+            const made = await scanNew(deps.cli, env, target, waitSeconds, gateConfig.config);
             announce(made, deps);
-            scanId = made.id;
+            gateTarget = { scanId: made.id };
             link = made.url;
+            timeoutSeconds = timeLeft(deadline.secondsLeft(made.id));
         }
         const report = await scanGate(deps.cli, env, {
-            scanId,
-            failOn: inputs.failOn,
-            timeoutSeconds: deadline.secondsLeft(scanId),
-            outDir: deps.outDir,
+            target: gateTarget,
+            ...gateConfig,
+            ...(inputs.comparison ? { comparison: inputs.comparison } : {}),
+            ...(inputs.junit ? { junit: inputs.junit } : {}),
+            ...(inputs.markdown ? { markdown: inputs.markdown } : {}),
+            ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
         });
+        deps.setOutput('scan-id', report['scan-id']);
         deps.setOutput('object-id', report['object-id']);
         deps.setOutput('scan-url', report.url);
         deps.setOutput('scan-status', report.status);
@@ -32243,17 +32767,48 @@ async function runGate(inputs, deps) {
         if (typeof report.blocking === 'number') {
             deps.setOutput('blocking', String(report.blocking));
         }
+        const fixNow = reportFixNow(report);
+        if (fixNow) {
+            deps.setOutput('fix-now', String(fixNow.total));
+        }
+        // Empty from a CLI that sends no ignore list.
+        if (Array.isArray(report.ignored)) {
+            deps.setOutput('ignored', String(ignoredCount(readIgnored(report))));
+        }
+        // Empty when no comparison ran, as when fail-on-new is unset.
+        const comparison = readComparison(report.comparison);
+        for (const [output, value] of [
+            ['new', comparison?.new],
+            ['fixed', comparison?.fixed],
+            ['remaining', comparison?.remaining],
+            ['new-blocking', comparison?.blockingNew],
+        ]) {
+            if (value !== undefined) {
+                deps.setOutput(output, String(value));
+            }
+        }
         for (const output of ['sbom-path', 'vex-path', 'report-path']) {
             const file = report[output];
             if (file) {
                 deps.setOutput(output, file);
             }
         }
-        await deps.writeSummary(renderSummary(report));
+        const context = { failOnByAction: !inputs.failOn && gateConfig.failOn !== undefined };
+        await deps.writeSummary(renderSummary(report, undefined, context));
+        key ??= report['object-id'];
+        await deps.prComment?.(key, renderSummary(report, key, context));
+        await deps.gateOutputs?.(key, report);
         return report;
     }
     catch (err) {
-        return fail(err, deps, link);
+        // The job summary first: the comment's API calls can take a while, and a job near its own timeout
+        // must still get the error, which after a timeout says how to gate the scan later.
+        await deps.writeSummary(renderErrorSummary(errorMessage(err), link));
+        if (key) {
+            await deps.prComment?.(key, renderErrorSummary(errorMessage(err), link, key));
+        }
+        await deps.gateOutputs?.(key, undefined);
+        throw err;
     }
 }
 /**
@@ -32275,9 +32830,9 @@ async function runStatus(inputs, deps) {
     await deps.writeSummary(renderStatusSummary(scan));
     return scan;
 }
-/** The severities at or above `failOn`; none for `none`, which only reports. */
+/** The severities at or above `failOn`; none for `none`, which only reports, or `fix-now`, which counts instead. */
 function gatedSeverities(failOn) {
-    if (failOn === 'none') {
+    if (failOn === 'none' || failOn === 'fix-now') {
         return [];
     }
     return FAIL_ON_SEVERITIES.slice(0, FAIL_ON_SEVERITIES.indexOf(failOn) + 1);
@@ -32286,19 +32841,123 @@ const SEVERITY_ROWS = [...FAIL_ON_SEVERITIES, 'unknown'];
 function capitalize(s) {
     return s.charAt(0).toUpperCase() + s.slice(1);
 }
-/** The job summary: the decision and why, and a table of the counts per severity. */
-function renderSummary(report) {
+/** `s` as Markdown inline code, fenced with more backticks than any run in it, so a backtick can't end it. */
+function codeSpan(s) {
+    const longest = Math.max(0, ...(s.match(/`+/g) ?? []).map((run) => run.length));
+    const fence = '`'.repeat(longest + 1);
+    const pad = longest > 0 ? ' ' : '';
+    return `${fence}${pad}${s}${pad}${fence}`;
+}
+/** The fix-now count of the report: from its counts, else the gate's top-level total; none when the server sends none. */
+function reportFixNow(report) {
+    const counts = report['cve-counts'];
+    const topLevel = report['fix-now'];
+    return ((counts ? fixNowCount(counts) : undefined) ??
+        (typeof topLevel === 'number' ? { total: topLevel } : undefined));
+}
+/** The config file's name, as the report gives its path; `exein-ci-config.toml` when it gives none. */
+function configName(report) {
+    const file = report.config?.path;
+    return typeof file === 'string' && file ? external_path_namespaceObject.basename(file) : CI_CONFIG_FILE;
+}
+/** Where `fail-on` came from, from the report's `sources`; undefined from a CLI that sends none. */
+function failOnSource(report, context) {
+    const source = report.sources?.['fail-on'];
+    if (context.failOnByAction) {
+        return "the action's default";
+    }
+    switch (source) {
+        case 'flag':
+            return 'the fail-on input';
+        case 'file':
+            return codeSpan(configName(report));
+        case 'default':
+            return "the CLI's default";
+        default:
+            return undefined;
+    }
+}
+/** `s` as HTML text on one line: inside an HTML block, such as `<summary>`, Markdown escapes show as written. */
+function htmlText(s) {
+    return s.replace(/\r?\n/g, ' ').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+/** `s` as the text of a Markdown table cell, on one line, with no pipe or HTML of its own. */
+function cell(s) {
+    // Backslashes before pipes, in one chain: htmlText adds no backslash, and CodeQL sees the escape order.
+    return htmlText(s).replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
+}
+/** How many CVEs the ignore list cleared: a CVE cleared of both fail-on and fail-on-new has an entry for each. */
+function ignoredCount(ignored) {
+    return new Set(ignored.map((e) => e.id)).size;
+}
+/** The ignored CVEs, folded: a table of each with its reason, expiry and components. */
+function renderIgnored(ignored, file) {
+    const count = ignoredCount(ignored);
+    return [
+        '<details>',
+        `<summary>${count} ${count === 1 ? 'CVE' : 'CVEs'} ignored by ${htmlText(file)}</summary>`,
+        '',
+        '| CVE | Reason | Expires | Components | Rule |',
+        '|---|---|---|---|---|',
+        ...ignored.map((e) => 
+        // <code>, not a code span: a code span shows a backslash escape as written, so `\\` would show doubled.
+        `| <code>${cell(e.id)}</code> | ${cell(e.reason)} | ${cell(e.expires)} | ` +
+            `${e.components.length > 0 ? cell(e.components.join(', ')) : 'all'} | ${cell(e.rule)} |`),
+        '',
+        '</details>',
+    ];
+}
+/**
+ * The job summary: the decision and why, and a table of the counts per severity. With `object`, the comment
+ * on the pull request, whose heading names the object, as a workflow may gate several.
+ */
+function renderSummary(report, object, context = {}) {
     const failOn = report['fail-on'];
     const counts = report['cve-counts'];
-    const lines = [`## Exein Analyzer release gate: ${report.passed ? 'passed' : 'failed'}`, ''];
-    if (failOn === 'none') {
+    const ignored = readIgnored(report);
+    const lines = [
+        `## Exein Analyzer release gate: ${report.passed ? 'passed' : 'failed'}${object ? ` for ${codeSpan(object)}` : ''}`,
+        '',
+    ];
+    const comparison = readComparison(report.comparison);
+    if (failOn === 'none' && comparison) {
+        lines.push('fail-on `none`: only new CVEs against the base scan fail the step.', '');
+    }
+    else if (failOn === 'none') {
         lines.push("fail-on `none`: report only, CVEs don't fail the step.", '');
+    }
+    else if (report.passed && failOn === 'fix-now') {
+        lines.push('No fix-now CVE blocks at fail-on `fix-now`.', '');
     }
     else if (report.passed) {
         lines.push(`No CVEs at fail-on \`${failOn}\` or above are reachable or unresolved.`, '');
     }
     if (report.failures.length > 0) {
         lines.push(...report.failures.map((f) => `- ${f}`), '');
+    }
+    const source = failOnSource(report, context);
+    if (source) {
+        lines.push(`fail-on \`${failOn}\` from ${source}.`, '');
+    }
+    if (ignored.length > 0) {
+        // The verdict counts after the ignore list; the table below counts every CVE.
+        const before = report['blocking-before-ignores'];
+        const blocking = report.blocking;
+        lines.push(`Blocking: ${typeof blocking === 'number' ? (blocking > 0 ? `**${blocking}**` : '0') : 'unknown'} after the ignore list` +
+            `${typeof before === 'number' ? ` (${before} before)` : ''}; ` +
+            `${ignoredCount(ignored)} ${ignoredCount(ignored) === 1 ? 'CVE' : 'CVEs'} ignored by ${codeSpan(configName(report))}.`, '');
+    }
+    const fixNow = reportFixNow(report);
+    if (fixNow !== undefined) {
+        const { total } = fixNow;
+        // A split that contradicts a total of none is not shown.
+        const split = total > 0
+            ? SEVERITY_ROWS.filter((sev) => (fixNow[sev] ?? 0) > 0).map((sev) => `${fixNow[sev]} ${sev}`)
+            : [];
+        lines.push(`Fix now: ${total > 0 ? `**${total}**` : '0'} ${total === 1 ? 'CVE is' : 'CVEs are'} reachable and dangerous (in CISA KEV or above the EPSS threshold)${split.length > 0 ? `: ${split.join(', ')}` : ''}.`, '');
+    }
+    if (comparison) {
+        lines.push(renderComparisonLine(comparison), '');
     }
     if (!counts) {
         const reason = report['no-counts-reason'];
@@ -32319,6 +32978,9 @@ function renderSummary(report) {
             const cell = !gated.has(s) ? 'not gated' : blocks > 0 ? `**${blocks}**` : '0';
             return `| ${capitalize(s)} | ${t.all} | ${t.reachable} | ${t.unreachable} | ${t.unresolved} | ${cell} |`;
         }));
+        if (ignored.length > 0) {
+            lines.push('', 'The table counts every CVE, before the ignore list.');
+        }
         if (counts.classification === 'not-applicable') {
             lines.push('', 'This scan has no reachability classification, so each of its CVEs counts as unresolved.');
         }
@@ -32328,8 +32990,32 @@ function renderSummary(report) {
         const why = report.warnings.length > 0 ? report.warnings.join('; ') : 'The PDF report is missing';
         lines.push('', `${why}. The gate does not need it.`);
     }
+    if (ignored.length > 0) {
+        // Last, so a comment cut in a long list still has the counts, the fix-now line and the scan above it.
+        lines.push('', ...renderIgnored(ignored, configName(report)));
+    }
     return lines.join('\n') + '\n';
 }
+/**
+ * The comparison's line (ADR D-083, AC4): `New critical/high: N against base scan …`, naming the severities at
+ * `fail-on-new` or above, and the new, fixed and remaining totals the CLI sent.
+ */
+function renderComparisonLine(c) {
+    const severities = c.failOnNew
+        ? FAIL_ON_SEVERITIES.slice(0, FAIL_ON_SEVERITIES.indexOf(c.failOnNew) + 1).join('/')
+        : 'blocking';
+    const before = c.blockingNewBeforeIgnores !== undefined && c.blockingNewBeforeIgnores !== c.blockingNew
+        ? ` (${c.blockingNewBeforeIgnores} before the ignore list)`
+        : '';
+    const blocking = (c.blockingNew === undefined ? 'unknown' : c.blockingNew > 0 ? `**${c.blockingNew}**` : '0') + before;
+    const totals = ['new', 'fixed', 'remaining']
+        .filter((list) => c[list] !== undefined)
+        .map((list) => `${c[list]} ${list}`);
+    return (`New ${severities}: ${blocking} against base scan ${codeSpan(c.baseScan)}` +
+        `${totals.length > 0 ? ` (all severities: ${totals.join(', ')})` : ''}.` +
+        (c.notComparedReason ? ` Not compared: ${c.notComparedReason}.` : ''));
+}
+/** The object as the inputs name it: its key, or its id. */
 function objectName(upload) {
     return 'id' in upload.object ? upload.object.id : upload.object.key;
 }
@@ -32346,8 +33032,620 @@ function renderUploadSummary(upload, scan) {
 function renderStatusSummary(scan) {
     return `Exein Analyzer scan \`${scan.id}\`: status \`${scan.status}\`, ${scan.finished ? 'finished' : 'not finished'}.\n`;
 }
-function renderErrorSummary(message, link) {
-    return ['## Exein Analyzer: error', '', message, ...(link ? ['', `[The scan](${link})`] : []), ''].join('\n');
+/** The summary of a step with no result. With `object`, the comment on the pull request. */
+function renderErrorSummary(message, link, object) {
+    return [
+        `## Exein Analyzer: error${object ? ` for ${codeSpan(object)}` : ''}`,
+        '',
+        message,
+        ...(link ? ['', `[The scan](${link})`] : []),
+        '',
+    ].join('\n');
+}
+
+;// CONCATENATED MODULE: ./src/issue.ts
+/**
+ * The gate's issue (`issue-on-fail`): opened when the gate fails, commented on while it stays open, and commented
+ * on and closed when the gate passes, so each object has at most one open issue. The same rules as
+ * `gate_issue_github` of the GitLab template and the Jenkinsfile (ombrello, `clients/analyzer-cli/ci/`).
+ */
+
+/** GitHub takes at most 65536 characters in an issue: the report is cut to this many bytes, as the shell does. */
+const MAX_ISSUE_REPORT_BYTES = 60_000;
+/**
+ * The hidden first line of the issue of an object. A valid object key or id is written as it is, as the GitLab
+ * template and the Jenkinsfile write it; anything else is percent-encoded, a hyphen before another hyphen too, so
+ * it cannot end the HTML comment.
+ */
+function issueMarker(key) {
+    const safe = encodeURIComponent(key).replace(/-(?=-)/g, '%2D');
+    return `<!-- exein-analyzer-gate:${safe} -->`;
+}
+function issueTitle(key) {
+    return `Exein Analyzer gate failed: ${key}`;
+}
+/** The report's place in the issue when the gate wrote none. */
+const NO_REPORT = 'The gate wrote no report.md: see the build.';
+/**
+ * The issue's body or comment: the marker, the report (cut to `MAX_ISSUE_REPORT_BYTES`), and the build's link.
+ * `report` undefined: the gate wrote no report.
+ */
+function issueBody(key, report, build) {
+    let text = report ?? NO_REPORT;
+    if (Buffer.byteLength(text) > MAX_ISSUE_REPORT_BYTES) {
+        // A character cut in two decodes as U+FFFD, which is dropped.
+        const kept = Buffer.from(text).subarray(0, MAX_ISSUE_REPORT_BYTES).toString('utf8').replace(/�$/, '');
+        text = `${kept}\n\n(cut to fit an issue: report.md has the whole report)`;
+    }
+    return `${issueMarker(key)}\n\n${text.replace(/\n*$/, '\n')}\n---\nBuild: ${build}\n`;
+}
+/** The most pages of open issues read: 10 pages of 100. */
+const MAX_ISSUE_PAGES = 10;
+function restIssueApi({ apiUrl, repository, token, fetch: doFetch = fetch, }) {
+    const api = apiUrl.replace(/\/+$/, '');
+    const issues = `${api}/repos/${repository}/issues`;
+    const request = githubRequest(token, doFetch);
+    return {
+        async whoami() {
+            const user = (await request('GET', `${api}/user`));
+            return typeof user?.login === 'string' && user.login ? user.login : undefined;
+        },
+        async listOpen(label, creator) {
+            const by = creator ? `&creator=${encodeURIComponent(creator)}` : '';
+            const all = [];
+            // Every page, so other issues with the label cannot push the object's off the first one.
+            for (let page = 1; page <= MAX_ISSUE_PAGES; page++) {
+                const list = await request('GET', `${issues}?state=open&labels=${encodeURIComponent(label)}&per_page=100${by}${page > 1 ? `&page=${page}` : ''}`);
+                if (!Array.isArray(list))
+                    break;
+                all.push(...list);
+                if (list.length < 100)
+                    break;
+            }
+            return all;
+        },
+        async create(title, body, label) {
+            return ((await request('POST', issues, { title, body, labels: [label] })) ?? {});
+        },
+        async comment(issueNumber, body) {
+            await request('POST', `${issues}/${issueNumber}/comments`, { body });
+        },
+        async close(issueNumber) {
+            await request('PATCH', `${issues}/${issueNumber}`, { state: 'closed', state_reason: 'completed' });
+        },
+    };
+}
+/** The authors an app's installation token trusts, as it cannot ask whose it is: no outside contributor. */
+const issue_TRUSTED_ASSOCIATIONS = ['OWNER', 'MEMBER', 'COLLABORATOR'];
+/**
+ * The open issue of the object that the action may reuse: with the marker first, and opened by the token's own
+ * user (`me`). Anyone can paste the marker, and an issue form can set the label. Without `me`, as with an app's
+ * installation token, one a bot, an owner, a member or a collaborator opened.
+ */
+function findIssue(issues, key, me) {
+    const marker = issueMarker(key);
+    return issues.find((i) => i.pull_request == null &&
+        (i.body ?? '').startsWith(marker) &&
+        (me
+            ? i.user?.login === me
+            : i.user?.type === 'Bot' || issue_TRUSTED_ASSOCIATIONS.includes(i.author_association ?? '')));
+}
+/** Why a call failed, with what the token needs when GitHub refused it. */
+function why(err, permission) {
+    const message = err instanceof Error ? err.message : String(err);
+    const hint = err instanceof GitHubApiError && [401, 403, 404].includes(err.status)
+        ? `. The token needs the ${permission} permission`
+        : '';
+    return `${message}${hint}`;
+}
+/**
+ * Failed: comments on the open issue of the object, or opens one. Passed: comments on that issue and closes it.
+ * Each call that fails only warns.
+ */
+async function fileIssue(api, { key, verdict, label, repository, body, log }) {
+    let me;
+    try {
+        me = await api.whoami();
+        if (!me) {
+            log.warning('GitHub did not say whose the token is (/user named no login): no issue.');
+            return;
+        }
+    }
+    catch (err) {
+        if (!(err instanceof GitHubApiError && err.status === 403)) {
+            log.warning(`GitHub did not say whose the token is: ${why(err, 'issues: write')}. No issue.`);
+            return;
+        }
+        log.info("The token cannot say whose it is, as an app's installation token such as the workflow's GITHUB_TOKEN: " +
+            'an issue a bot, an owner, a member or a collaborator opened is reused.');
+    }
+    let open;
+    try {
+        // By the creator too when known, so others' issues with the label cannot push the object's off the page.
+        open = await api.listOpen(label, me);
+    }
+    catch (err) {
+        log.warning(`Could not list the issues of ${repository}: ${why(err, 'issues: write')}. No issue.`);
+        return;
+    }
+    const issue = findIssue(open, key, me);
+    if (issue) {
+        try {
+            await api.comment(issue.number, body);
+            log.info(`Commented on issue #${issue.number} of ${repository}.`);
+        }
+        catch (err) {
+            log.warning(`Could not comment on issue #${issue.number} of ${repository}: ${why(err, 'issues: write')}`);
+        }
+        if (verdict === 'passed') {
+            try {
+                await api.close(issue.number);
+                log.info(`The gate passed: closed issue #${issue.number} of ${repository}.`);
+            }
+            catch (err) {
+                log.warning(`Could not close issue #${issue.number} of ${repository}: ${why(err, 'issues: write')}`);
+            }
+        }
+    }
+    else if (verdict === 'passed') {
+        log.info(`The gate passed, and ${repository} has no open issue of it.`);
+    }
+    else {
+        try {
+            const made = await api.create(issueTitle(key), body, label);
+            log.info(`Opened ${made.html_url ?? `issue #${made.number} of ${repository}`}`);
+        }
+        catch (err) {
+            log.warning(`Could not open an issue in ${repository}: ${why(err, 'issues: write')}`);
+        }
+    }
+}
+
+;// CONCATENATED MODULE: ./src/reports.ts
+/**
+ * The gate's reports in the repository (`commit-reports`): the files of a decision committed to a branch of
+ * their own under `<object-key>/<label>/`, or `<object-key>/tags/<label>/` for a tag. The same rules as `gate_reports_push` of the GitLab template and the
+ * Jenkinsfile (ombrello, `clients/analyzer-cli/ci/`).
+ */
+
+
+
+/**
+ * A path segment from a label, a commit or a key: characters other than letters, digits, `.`, `_` and `-` (each
+ * byte of one, as `tr` counts them) become `_`, no leading dot, and at most 200 bytes, as a file name takes 255
+ * and a label 256.
+ */
+function pathSegment(s) {
+    const safe = Array.from(Buffer.from(s, 'utf8'), (b) => {
+        const c = String.fromCharCode(b);
+        return /[A-Za-z0-9._-]/.test(c) ? c : '_';
+    })
+        .join('')
+        .slice(0, 200);
+    return safe.startsWith('.') ? `_${safe}` : safe;
+}
+/** How long one git command may take, so a host that hangs does not hold the step. */
+const GIT_TIMEOUT_MS = 5 * 60_000;
+const spawnGit = (args, cwd, env) => new Promise((resolve) => {
+    const child = (0,external_child_process_namespaceObject.spawn)('git', args, {
+        cwd,
+        env: { ...process.env, ...env },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: GIT_TIMEOUT_MS,
+    });
+    const out = [];
+    const err = [];
+    child.stdout.on('data', (d) => out.push(d));
+    child.stderr.on('data', (d) => err.push(d));
+    child.on('error', (e) => resolve({ code: -1, stdout: '', stderr: e.message }));
+    child.on('close', (code) => resolve({
+        code: code ?? -1,
+        stdout: Buffer.concat(out).toString('utf8'),
+        stderr: Buffer.concat(err).toString('utf8'),
+    }));
+});
+/**
+ * The git configuration that sends the token to the remote's host, as `actions/checkout` does: an
+ * `http.<origin>/.extraheader` given by environment (`GIT_CONFIG_COUNT`), so the token is neither in the remote's
+ * URL nor on a command line. None for a remote that is not http(s).
+ */
+function gitAuthEnv(url, token) {
+    let origin;
+    try {
+        const u = new URL(url);
+        if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+            return {};
+        }
+        origin = u.origin;
+    }
+    catch {
+        return {};
+    }
+    return {
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: `http.${origin}/.extraheader`,
+        GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basicAuth(token)}`,
+    };
+}
+/** The Basic credentials of a token, as GitHub takes them for git over https; also a secret to mask. */
+function basicAuth(token) {
+    return Buffer.from(`x-access-token:${token}`).toString('base64');
+}
+/**
+ * Commits `files` as `dir/` on `branch`, in a clone of its own, so the workspace's checkout is untouched. A
+ * branch that does not exist starts as an orphan, with no workflow of the repository. A push another job beat is
+ * redone on the new tip, three times at most. Each failure only warns.
+ */
+async function pushReports({ url, token, branch, dir, files, subject, body, tempDir, log, git = spawnGit, }) {
+    external_fs_namespaceObject.mkdirSync(tempDir, { recursive: true });
+    const clone = external_fs_namespaceObject.mkdtempSync(external_path_namespaceObject.join(tempDir, 'exein-reports-'));
+    const env = { GIT_TERMINAL_PROMPT: '0', ...gitAuthEnv(url, token) };
+    const run = (...args) => git(args, clone, env);
+    const ref = `refs/heads/${branch}`;
+    // The whole ref: a bare name also matches team/<branch>.
+    const lookUp = async () => (await run('ls-remote', '--exit-code', 'origin', ref)).code;
+    try {
+        await run('init', '-q');
+        // The clone's own config, which a local transport's receive-pack does not inherit: no hooks, no signing, no
+        // credential helper of the runner's (the empty value drops them), and the gate as the author.
+        for (const [key, value] of [
+            ['core.hooksPath', '/dev/null'],
+            ['commit.gpgsign', 'false'],
+            ['credential.helper', ''],
+            ['user.name', 'Exein Analyzer gate'],
+            ['user.email', 'analyzer-gate@users.noreply.invalid'],
+        ]) {
+            await run('config', key, value);
+        }
+        await run('remote', 'add', 'origin', url);
+        let found = await lookUp();
+        if (found !== 0 && found !== 2) {
+            log.warning(`Could not reach ${url}: no reports pushed.`);
+            return 'not pushed';
+        }
+        let lastRefusal = '';
+        for (let attempt = 0; attempt < 3; attempt++) {
+            if (found === 0) {
+                if ((await run('fetch', '-q', '--depth', '1', 'origin', ref)).code !== 0 ||
+                    (await run('checkout', '-q', '-f', '-B', branch, 'FETCH_HEAD')).code !== 0) {
+                    log.warning(`Could not fetch ${branch} from ${url}: no reports pushed.`);
+                    return 'not pushed';
+                }
+            }
+            else {
+                await run('checkout', '-q', '--orphan', branch);
+            }
+            const target = external_path_namespaceObject.join(clone, dir);
+            external_fs_namespaceObject.rmSync(target, { recursive: true, force: true });
+            external_fs_namespaceObject.mkdirSync(target, { recursive: true });
+            for (const file of files) {
+                const to = external_path_namespaceObject.join(target, file.name);
+                if ('content' in file) {
+                    external_fs_namespaceObject.writeFileSync(to, file.content);
+                }
+                else {
+                    external_fs_namespaceObject.copyFileSync(file.source, to);
+                }
+            }
+            await run('add', '-A', '--', dir);
+            if ((await run('diff', '--cached', '--quiet')).code === 0) {
+                log.info(`The reports in ${dir} on ${branch} are unchanged.`);
+                return 'unchanged';
+            }
+            const commit = await run('commit', '-q', '-m', `${subject} [skip ci]`, '-m', body);
+            if (commit.code !== 0) {
+                log.warning(`Could not commit the reports: ${commit.stderr.trim()}`);
+                return 'not pushed';
+            }
+            const push = await run('push', '-q', 'origin', `HEAD:${ref}`);
+            if (push.code === 0) {
+                log.info(`Pushed the reports to ${branch}: ${dir}/`);
+                return 'pushed';
+            }
+            lastRefusal = push.stderr.trim();
+            // Rejected: another job pushed first or made the branch, or the token may not push. A branch that is still
+            // missing was refused.
+            found = await lookUp();
+            if (found !== 0) {
+                log.warning(`Could not push the reports to ${branch}: the push was refused. The token needs the contents: write permission`);
+                return 'not pushed';
+            }
+        }
+        // Each try refused, though the branch exists: other jobs that kept pushing first, or a token or a branch rule
+        // that refuses the push.
+        log.warning(`Could not push the reports to ${branch} in 3 tries${lastRefusal ? `: ${lastRefusal}` : ''}. ` +
+            'The token needs the contents: write permission, and a rule on the branch must let it push');
+        return 'not pushed';
+    }
+    finally {
+        external_fs_namespaceObject.rmSync(clone, { recursive: true, force: true });
+    }
+}
+
+;// CONCATENATED MODULE: ./src/outputs.ts
+/**
+ * What the gate does with its decision in the repository, each off by default: the issue (`issue-on-fail`) and
+ * the reports commit (`commit-reports`). Only a decision (the CLI's exit 0 or 1) files anything, and each step that fails only warns: nothing here changes
+ * the gate's result or the step's. The same rules as the GitLab template and the Jenkinsfile (ombrello,
+ * `clients/analyzer-cli/ci/`), so the docs describe all three alike.
+ */
+
+
+
+
+
+
+/** Whether any step that needs the decision's report is on. */
+function anyOn(outputs) {
+    return outputs.issueOnFail || outputs.commitReports;
+}
+/**
+ * Where the gate writes its Markdown report for the issue and the reports commit when the `markdown` input is empty: a file of its own
+ * under `tempDir`. Undefined when the input is set, when no step needs it, or for a CLI older than v1.2.0, which
+ * refuses `--markdown`: the issue then says the gate wrote no report, and the commit has none.
+ */
+function defaultMarkdownPath(inputs, outputs, tempDir) {
+    if (inputs.markdown || !anyOn(outputs) || readsNoConfigFile(inputs.cliVersion)) {
+        return undefined;
+    }
+    return external_path_namespaceObject.join(tempDir, 'report.md');
+}
+/**
+ * Whether `url` may carry the token: https, or plain http with `EXEIN_GATE_ALLOW_HTTP=1` in the step's
+ * environment, as the GitLab template and the Jenkinsfile allow.
+ */
+function tokenMayGo(url, env) {
+    return /^https:\/\//i.test(url) || (/^http:\/\//i.test(url) && env.EXEIN_GATE_ALLOW_HTTP === '1');
+}
+function httpsWarning(url, skipped) {
+    return `${url} is not an https URL, and the token would go there unencrypted (EXEIN_GATE_ALLOW_HTTP=1 allows http): ${skipped}.`;
+}
+/**
+ * Whether the repository is private: from the event payload's `repository`, else GitHub's API. Undefined when
+ * neither says.
+ */
+async function repositoryIsPrivate(payload, read) {
+    const fromPayload = payload
+        ?.repository;
+    if (typeof fromPayload?.private === 'boolean') {
+        return fromPayload.private;
+    }
+    if (typeof fromPayload?.visibility === 'string') {
+        return fromPayload.visibility !== 'public';
+    }
+    try {
+        const repo = (await read());
+        return typeof repo?.private === 'boolean' ? repo.private : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+/** The GitHub events of a pull request, on which the CLI takes the label and commit from the pull request's head. */
+const PULL_REQUEST_EVENTS = [
+    'pull_request',
+    'pull_request_target',
+    'pull_request_review',
+    'pull_request_review_comment',
+];
+/**
+ * The label and the commit the scan records, as the CLI takes them when the inputs set none: the pull request's
+ * head branch and commit on a pull request event, else `GITHUB_REF_NAME` and `GITHUB_SHA`. With `scan-id`, the
+ * run's, which may not be the scan's.
+ */
+function scanVersion(target, env, payload) {
+    const head = payload
+        ?.pull_request?.head;
+    const onPullRequest = PULL_REQUEST_EVENTS.includes(env.GITHUB_EVENT_NAME ?? '');
+    const text = (v) => (typeof v === 'string' && v ? v : undefined);
+    const label = text(target.label) ??
+        (onPullRequest ? (text(head?.ref) ?? text(env.GITHUB_HEAD_REF)) : text(env.GITHUB_REF_NAME));
+    const commit = text(target.commit) ??
+        text(target.defaultCommit) ??
+        (onPullRequest ? text(head?.sha) : undefined) ??
+        text(env.GITHUB_SHA);
+    return { ...(label ? { label } : {}), ...(commit ? { commit } : {}) };
+}
+/**
+ * Whether the run is for a tag: `GITHUB_REF_TYPE`, else a `GITHUB_REF` under `refs/tags/`. Its reports go under
+ * `<object-key>/tags/<label>/`, so a branch named like a tag cannot overwrite a release's evidence.
+ */
+function tagRun(env) {
+    return env.GITHUB_REF_TYPE
+        ? env.GITHUB_REF_TYPE === 'tag'
+        : (env.GITHUB_REF ?? '').startsWith('refs/tags/');
+}
+/** The link to the workflow run, the issue's and the commit's "Build". */
+function runUrl(env) {
+    const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID } = env;
+    return GITHUB_SERVER_URL && GITHUB_REPOSITORY && GITHUB_RUN_ID
+        ? `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`
+        : 'the workflow run';
+}
+/**
+ * A report the gate wrote: the path in its JSON. Only a CLI that has no such field (undefined) falls back to the
+ * input's path; `null` says the CLI did not write it, so a file left there by an earlier run is not taken.
+ */
+function writtenPath(fromCli, input) {
+    return (fromCli === undefined ? input : fromCli) || undefined;
+}
+/** The report.md the gate wrote: the path in its JSON, else the `markdown` input's. Undefined when there is none. */
+function readReport(report, markdown, log) {
+    const written = writtenPath(report['markdown-path'], markdown);
+    const file = written ? external_path_namespaceObject.resolve(written) : undefined;
+    if (!file) {
+        log.warning(markdown
+            ? 'The gate could not write report.md (see its log): the issue gets no report.'
+            : 'The gate wrote no report.md (it needs CLI v1.2.0 or later): the issue gets no report.');
+        return undefined;
+    }
+    try {
+        return external_fs_namespaceObject.readFileSync(file, 'utf8');
+    }
+    catch {
+        log.warning(`${file} is missing: the issue gets no report.`);
+        return undefined;
+    }
+}
+/**
+ * The files of the decision, as the GitLab template keeps them in its out-dir: `scan.json` (the scan's id, object
+ * id and link), the SBOM, the VEX, the PDF report, the JUnit and the Markdown report, each that exists.
+ */
+function reportFiles(report, markdown, junit) {
+    const scan = { id: report['scan-id'], 'object-id': report['object-id'], url: report.url };
+    const files = [{ name: 'scan.json', content: `${JSON.stringify(scan, null, 2)}\n` }];
+    for (const file of [
+        report['sbom-path'],
+        report['vex-path'],
+        report['report-path'],
+        writtenPath(report['junit-path'], junit),
+        writtenPath(report['markdown-path'], markdown),
+    ]) {
+        if (!file)
+            continue;
+        const source = external_path_namespaceObject.resolve(file);
+        try {
+            if (external_fs_namespaceObject.statSync(source).isFile()) {
+                files.push({ name: external_path_namespaceObject.basename(source), source });
+            }
+        }
+        catch {
+            // Not written: a missing PDF report, or no --junit.
+        }
+    }
+    return files;
+}
+/** The steps of `ctx.outputs` that are on, for `Deps.gateOutputs`; undefined when none is. */
+function gateOutputs(ctx) {
+    const { outputs, env, log } = ctx;
+    if (!anyOn(outputs)) {
+        return undefined;
+    }
+    const token = ctx.getInput('github-token');
+    if (token) {
+        ctx.setSecret(token);
+    }
+    const repository = env.GITHUB_REPOSITORY ?? '';
+    const apiUrl = (env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
+    let isPrivate;
+    const privateRepo = () => (isPrivate ??= repositoryIsPrivate(ctx.payload, async () => {
+        if (!tokenMayGo(apiUrl, env)) {
+            throw new Error(httpsWarning(apiUrl, 'not asked'));
+        }
+        return githubRequest(token, ctx.fetch)('GET', `${apiUrl}/repos/${repository}`);
+    }));
+    async function issueStep(key, report) {
+        const event = env.GITHUB_EVENT_NAME ?? '';
+        if (event.startsWith('pull_request')) {
+            log.info("A pull request event: no issue (the pull request comment shows the gate), so a branch cannot close the object's issue.");
+            return;
+        }
+        if (!tagRun(env) && env.GITHUB_REF_PROTECTED !== 'true') {
+            log.info(`${env.GITHUB_REF_NAME || 'The ref'} is not a protected branch or a tag: no issue, so a feature branch cannot close the issue a release branch still fails.`);
+            return;
+        }
+        if (!token) {
+            log.warning('issue-on-fail is on and github-token is empty: no issue.');
+            return;
+        }
+        if (!repository) {
+            log.warning('No GITHUB_REPOSITORY: no issue.');
+            return;
+        }
+        if (!tokenMayGo(apiUrl, env)) {
+            log.warning(httpsWarning(apiUrl, 'no issue'));
+            return;
+        }
+        const visible = await privateRepo();
+        if (visible === undefined) {
+            log.warning(`Could not read ${repository}: no issue.`);
+            return;
+        }
+        if (!visible && !outputs.publicIssues) {
+            log.warning(`${repository} is public, and its issue would show the blocking CVEs to anyone (public-issues: true allows it): no issue.`);
+            return;
+        }
+        const body = issueBody(key, readReport(report, ctx.markdown, log), runUrl(env));
+        const api = ctx.issueApi ?? restIssueApi({ apiUrl, repository, token, ...(ctx.fetch ? { fetch: ctx.fetch } : {}) });
+        await fileIssue(api, {
+            key,
+            verdict: report.passed ? 'passed' : 'failed',
+            label: outputs.issueLabel,
+            repository,
+            body,
+            log,
+        });
+    }
+    async function reportsStep(key, report) {
+        if (!token) {
+            log.warning('commit-reports is on and github-token is empty: no reports pushed.');
+            return;
+        }
+        if (!repository) {
+            log.warning('No GITHUB_REPOSITORY: no reports pushed.');
+            return;
+        }
+        const visible = await privateRepo();
+        if (visible === undefined) {
+            log.warning(`Could not read ${repository}: no reports pushed.`);
+            return;
+        }
+        if (!visible && !outputs.publicReports) {
+            log.warning(`${repository} is public, and its reports branch would show the blocking CVEs, the SBOM and the VEX to anyone (public-reports: true allows it): no reports pushed.`);
+            return;
+        }
+        const url = `${(env.GITHUB_SERVER_URL || 'https://github.com').replace(/\/+$/, '')}/${repository}.git`;
+        if (!tokenMayGo(url, env)) {
+            log.warning(httpsWarning(url, 'no reports pushed'));
+            return;
+        }
+        ctx.setSecret(basicAuth(token));
+        const verdict = report.passed ? 'passed' : 'failed';
+        const { label, commit } = ctx.version;
+        const files = reportFiles(report, ctx.markdown, ctx.junit);
+        const segment = pathSegment(label ?? commit ?? 'unknown');
+        // A branch named `tags` would replace every tag's directory: it takes `_tags`, in any case, as a macOS runner's
+        // file system ignores case.
+        const version = tagRun(env)
+            ? `tags/${segment}`
+            : segment.toLowerCase() === 'tags'
+                ? `_${segment}`
+                : segment;
+        await pushReports({
+            url,
+            token,
+            branch: outputs.reportsBranch,
+            dir: `${pathSegment(key)}/${version}`,
+            files,
+            subject: `Exein Analyzer gate ${verdict}: ${key} ${label ?? `commit ${commit ?? 'unknown'}`}`,
+            body: `Scan ${report['scan-id']}, commit ${commit ?? 'unknown'}, run ${runUrl(env)}.`,
+            tempDir: ctx.tempDir,
+            log,
+            ...(ctx.git ? { git: ctx.git } : {}),
+        });
+    }
+    return async (key, report) => {
+        if (!report || key === undefined) {
+            log.info('The gate came to no decision: no issue, no reports pushed.');
+            return;
+        }
+        if (outputs.issueOnFail) {
+            try {
+                await issueStep(key, report);
+            }
+            catch (err) {
+                log.warning(`The issue failed: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
+        if (outputs.commitReports) {
+            try {
+                await reportsStep(key, report);
+            }
+            catch (err) {
+                log.warning(`The reports commit failed: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
+    };
 }
 
 ;// CONCATENATED MODULE: ./src/index.ts
@@ -32356,10 +33654,63 @@ function renderErrorSummary(message, link) {
 
 
 
+
+
+
+
+
+function readEventPayload() {
+    const file = process.env.GITHUB_EVENT_PATH;
+    if (!file) {
+        return undefined;
+    }
+    try {
+        return JSON.parse(external_fs_namespaceObject.readFileSync(file, 'utf8'));
+    }
+    catch {
+        return undefined;
+    }
+}
 async function main() {
     try {
-        const inputs = parseInputs(getInput);
+        const payload = readEventPayload();
+        const inputs = parseInputs(getInput, {
+            headSha: pullRequestHeadSha(process.env.GITHUB_EVENT_NAME, payload),
+        });
         setSecret(inputs.apiKey);
+        // Only the gate comments, so only the gate reads pr-comment and github-token.
+        const prComment = inputs.mode === 'gate'
+            ? prCommenter({
+                enabled: parsePrComment(getInput),
+                payload,
+                env: process.env,
+                getInput: getInput,
+                log: core_namespaceObject,
+                setSecret: setSecret,
+            })
+            : undefined;
+        // The issue and the reports commit, also only from the gate.
+        let outputs;
+        if (inputs.mode === 'gate') {
+            const wanted = parseGateOutputs(getInput);
+            const tempDir = external_path_namespaceObject.join(process.env.RUNNER_TEMP || external_os_namespaceObject.tmpdir(), `exein-analyzer-gate-${process.pid}`);
+            const markdown = defaultMarkdownPath(inputs, wanted, tempDir);
+            if (markdown) {
+                inputs.markdown = markdown;
+            }
+            outputs = gateOutputs({
+                outputs: wanted,
+                payload,
+                env: process.env,
+                getInput: getInput,
+                log: core_namespaceObject,
+                setSecret: setSecret,
+                ...(inputs.markdown ? { markdown: inputs.markdown } : {}),
+                ...(inputs.junit ? { junit: inputs.junit } : {}),
+                version: scanVersion('scanId' in inputs.target ? {} : inputs.target, process.env, payload),
+                tempDir,
+            });
+        }
         const analyzerPath = installAnalyzerCli(inputs.cliVersion, inputs.apiKey, inputs.apiUrl, info);
         const deps = {
             cli: spawnCli(analyzerPath, info),
@@ -32370,9 +33721,14 @@ async function main() {
                     await summary.addRaw(markdown).write();
                 }
             },
-            outDir: process.cwd(),
+            // The CLI runs here too, so it finds exein-ci-config.toml where the action looks for it.
+            workdir: process.cwd(),
+            fileExists: external_fs_namespaceObject.existsSync,
+            ...(process.env.ANALYZER_CI_CONFIG ? { configEnv: process.env.ANALYZER_CI_CONFIG } : {}),
             now: Date.now,
             setFailed: setFailed,
+            ...(prComment ? { prComment } : {}),
+            ...(outputs ? { gateOutputs: outputs } : {}),
         };
         await runMode(inputs, deps);
     }

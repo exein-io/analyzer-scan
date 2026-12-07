@@ -1,13 +1,67 @@
 import * as core from '@actions/core';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { spawnCli } from './analyzer.js';
 import { installAnalyzerCli } from './cli.js';
+import { prCommenter, pullRequestHeadSha } from './comment.js';
 import { runMode, type Deps } from './gate.js';
-import { parseInputs } from './inputs.js';
+import { parseGateOutputs, parseInputs, parsePrComment } from './inputs.js';
+import { defaultMarkdownPath, gateOutputs, scanVersion } from './outputs.js';
+
+function readEventPayload(): unknown {
+  const file = process.env.GITHUB_EVENT_PATH;
+  if (!file) {
+    return undefined;
+  }
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return undefined;
+  }
+}
 
 async function main() {
   try {
-    const inputs = parseInputs(core.getInput);
+    const payload = readEventPayload();
+    const inputs = parseInputs(core.getInput, {
+      headSha: pullRequestHeadSha(process.env.GITHUB_EVENT_NAME, payload),
+    });
     core.setSecret(inputs.apiKey);
+    // Only the gate comments, so only the gate reads pr-comment and github-token.
+    const prComment =
+      inputs.mode === 'gate'
+        ? prCommenter({
+            enabled: parsePrComment(core.getInput),
+            payload,
+            env: process.env,
+            getInput: core.getInput,
+            log: core,
+            setSecret: core.setSecret,
+          })
+        : undefined;
+    // The issue and the reports commit, also only from the gate.
+    let outputs: ReturnType<typeof gateOutputs>;
+    if (inputs.mode === 'gate') {
+      const wanted = parseGateOutputs(core.getInput);
+      const tempDir = path.join(process.env.RUNNER_TEMP || os.tmpdir(), `exein-analyzer-gate-${process.pid}`);
+      const markdown = defaultMarkdownPath(inputs, wanted, tempDir);
+      if (markdown) {
+        inputs.markdown = markdown;
+      }
+      outputs = gateOutputs({
+        outputs: wanted,
+        payload,
+        env: process.env,
+        getInput: core.getInput,
+        log: core,
+        setSecret: core.setSecret,
+        ...(inputs.markdown ? { markdown: inputs.markdown } : {}),
+        ...(inputs.junit ? { junit: inputs.junit } : {}),
+        version: scanVersion('scanId' in inputs.target ? {} : inputs.target, process.env, payload),
+        tempDir,
+      });
+    }
 
     const analyzerPath = installAnalyzerCli(inputs.cliVersion, inputs.apiKey, inputs.apiUrl, core.info);
     const deps: Deps = {
@@ -19,9 +73,14 @@ async function main() {
           await core.summary.addRaw(markdown).write();
         }
       },
-      outDir: process.cwd(),
+      // The CLI runs here too, so it finds exein-ci-config.toml where the action looks for it.
+      workdir: process.cwd(),
+      fileExists: fs.existsSync,
+      ...(process.env.ANALYZER_CI_CONFIG ? { configEnv: process.env.ANALYZER_CI_CONFIG } : {}),
       now: Date.now,
       setFailed: core.setFailed,
+      ...(prComment ? { prComment } : {}),
+      ...(outputs ? { gateOutputs: outputs } : {}),
     };
 
     await runMode(inputs, deps);

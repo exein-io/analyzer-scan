@@ -29,7 +29,7 @@ function gate() {
   const failOn = opt('--fail-on');
   const passed = failOn !== 'high';
   const file = (name, body) => {
-    const p = path.join(opt('--out-dir'), opt('--scan') + '-' + name);
+    const p = path.join(args.includes('--out-dir') ? opt('--out-dir') : process.cwd(), opt('--scan') + '-' + name);
     fs.writeFileSync(p, body);
     return p;
   };
@@ -66,7 +66,7 @@ switch (args.slice(0, 2).join(' ')) {
     break;
   }
   case 'env x':
-    print(0, { args, key: process.env.ANALYZER_API_KEY, url: process.env.ANALYZER_URL, path: !!process.env.PATH });
+    print(0, { args, key: process.env.ANALYZER_API_KEY, url: process.env.ANALYZER_URL, path: !!process.env.PATH, sha: process.env.GITHUB_SHA });
     break;
   case 'no newline':
     process.stderr.write('a last line with no newline');
@@ -125,6 +125,23 @@ describe('spawnCli', () => {
     it('keeps the rest of the environment', () => {
       assert.equal(doc.path, true);
     });
+  });
+
+  it("sets GITHUB_SHA over the runner's own", async () => {
+    const saved = process.env.GITHUB_SHA;
+    process.env.GITHUB_SHA = 'merge123';
+    try {
+      const run = spawnCli(analyzer, () => {});
+      const env = { ...ENV, GITHUB_SHA: 'head123' };
+      const exit = await run({ args: ['env', 'x'], env });
+      assert.equal(JSON.parse(exit.stdout).sha, 'head123');
+    } finally {
+      if (saved === undefined) {
+        delete process.env.GITHUB_SHA;
+      } else {
+        process.env.GITHUB_SHA = saved;
+      }
+    }
   });
 
   describe('a command with no result', () => {
@@ -191,11 +208,12 @@ describe('the gate, through a real process', () => {
       }
     };
     const deps: Deps = {
-      cli: spawnCli(analyzer, log),
+      cli: spawnCli(analyzer, log, outDir),
       log: { info: () => {}, warning: () => {} },
       setOutput: (name, value) => r.outputs.set(name, value),
       writeSummary: async () => {},
-      outDir,
+      workdir: outDir,
+      fileExists: fs.existsSync,
       now: Date.now,
       setFailed: () => {},
     };
