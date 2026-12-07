@@ -591,6 +591,19 @@ describe('gate: true', () => {
     });
   });
 
+  describe('markdown', () => {
+    it('passes --markdown with the absolute path to scan gate', async () => {
+      const r = await run(gate({ markdown: 'evidence/report.md' }));
+      const args = r.calls[1].args;
+      assert.equal(args[args.indexOf('--markdown') + 1], path.resolve('evidence/report.md'));
+    });
+
+    it('passes no --markdown when unset', async () => {
+      const r = await run(gate());
+      assert.ok(!r.calls[1].args.includes('--markdown'));
+    });
+  });
+
   describe('the comparison with a base scan', () => {
     const BASE_SCAN = '33333333-3333-4333-8333-333333333333';
     const comparison = {

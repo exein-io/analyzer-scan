@@ -454,6 +454,18 @@ describe('parseInputs', () => {
     });
   });
 
+  describe('markdown', () => {
+    it('is unset by default', () => {
+      const parsed = parseInputs(inputs(GATE));
+      assert.equal(parsed.mode === 'gate' && 'markdown' in parsed, false);
+    });
+
+    it('reads the path, trimmed', () => {
+      const parsed = parseInputs(inputs({ ...GATE, markdown: ' evidence/report.md ' }));
+      assert.equal(parsed.mode === 'gate' && parsed.markdown, 'evidence/report.md');
+    });
+  });
+
   describe('the comparison with a base scan', () => {
     it('is off by default', () => {
       const parsed = parseInputs(inputs(GATE));

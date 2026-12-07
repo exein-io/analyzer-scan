@@ -207,6 +207,7 @@ components = ["glibc"]   # optional; the CVE clears only when every blocking com
 
 [report]
 junit = "analyzer-evidence/junit.xml"   # input junit
+markdown = "analyzer-evidence/report.md" # input markdown
 out-dir = "analyzer-evidence"           # where the SBOM, VEX and report go
 ```
 
@@ -478,6 +479,22 @@ GitHub doesn't read JUnit on its own. A test-reporter action can show it as a ch
 
 A test reporter that writes a check needs `checks: write`.
 
+### A Markdown report
+
+With `markdown`, the gate also writes its decision as Markdown to that path, passed to `analyzer scan gate` as `--markdown`: a summary table (result, rule, the scan's link, object, commit, label, fix-now and blocking counts, the config file), why the gate failed, the blocking CVEs, the counts and the evidence files. The CLI writes it whether the gate passed, failed or gave no result, and makes its directory. It is the `report.md` the GitLab template and the Jenkinsfile keep, so a step can post it to an issue, attach it to a release or commit it. Text from the scan or the config file is escaped, and an `@name` or `#45` in it notifies no one. It needs Analyzer CLI v1.2.0 or later.
+
+```yaml
+- uses: exein-io/analyzer-scan@v3
+  with:
+    api-key: ${{ secrets.ANALYZER_API_KEY }}
+    gate: 'true'
+    object-key: gateway-firmware
+    scan-type: linux
+    file-path: build/firmware.tar.gz
+    junit: evidence/junit.xml
+    markdown: evidence/report.md
+```
+
 ### Gate in another job, by object key
 
 A workflow can upload in one job and gate in another without passing the scan id between them. With `gate: 'true'`, `object-key`, and neither `file-path` nor `scan-type`, the gate uploads nothing: it runs `analyzer scan gate --object-key`, which gates the latest scan of the object whose upload recorded the commit, the one the upload job built. It needs Analyzer CLI v1.2.0 or later.
@@ -683,6 +700,7 @@ Release gate inputs:
 | `fail-on` | no | unset: the [config file's](#configure-with-exein-ci-configtoml), else `fix-now` | What blocks. Passed to the gate only when set, and then it wins over the config file. [`fix-now`](#gate-on-fix-now), the default since v3, blocks on any fix-now CVE, whatever its severity, and needs CLI v1.2.0 or later and a server that sends the fix-now count: an older one gives no result. `critical` (the default of v2), `high`, `medium` or `low`: the lowest severity that blocks. `none` reports only, for pipelines that gate on something else: no CVE fails the step, and `blocking` is `0`. Read only by `gate: 'true'` |
 | `config` | no | `exein-ci-config.toml` in the workspace, when there is one | Path to the [config file](#configure-with-exein-ci-configtoml), passed as `--config`. The step fails when it does not exist. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
 | `junit` | no | — | Path to write a [JUnit XML report](#a-junit-report) of the decision to, for a test-reporter action. Written whether the gate passes, fails or gives no result. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
+| `markdown` | no | — | Path to write a [Markdown report](#a-markdown-report) of the decision to, for an issue, a release or a commit. Written whether the gate passes, fails or gives no result. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
 | `find-timeout` | no | the CLI's, `2m` | [Gate by object key](#gate-in-another-job-by-object-key): how long the CLI looks again for the scan of the commit while it is not listed yet. `0` looks once. Needs CLI v1.2.0 or later |
 | `fail-on-new` | no | — | With `base-scan`, [fail on a new CVE](#fail-on-new-cves-against-a-base-scan) at this severity or above that is reachable or unresolved: `critical`, `high`, `medium` or `low`. Empty, the default, compares nothing. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
 | `base-scan` | with `fail-on-new` | — | Id of the scan to compare with, of the same object. Needs CLI v1.2.0 or later. Read only by `gate: 'true'` |
@@ -702,6 +720,7 @@ The action runs the Analyzer CLI release of `cli-version`, `v1.2.0` by default. 
 | `fail-on-new` and `base-scan` | `scan gate --fail-on-new --base-scan` | CLI v1.2.0, and a server with the CVE comparison |
 | `config`, or an `exein-ci-config.toml` in the workspace | `scan gate --config` | CLI v1.2.0 |
 | `junit` | `scan gate --junit` | CLI v1.2.0 |
+| `markdown` | `scan gate --markdown` | CLI v1.2.0 |
 | `object-key` without `file-path` and `scan-type`, and `find-timeout` | `scan gate --object-key --find-timeout` | CLI v1.2.0 |
 
 Every other input works with CLI v1.0.0 and later. To pin an older CLI, set `fail-on` to a severity, such as `critical`, and leave the inputs above unset. The `commit` default on a pull request (the head commit as `GITHUB_SHA`) is the exception: an older CLI ignores it.

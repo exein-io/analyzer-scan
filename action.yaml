@@ -8,7 +8,7 @@ branding:
   icon: 'shield'
   color: 'blue'
 
-# CLI versions: label, commit, digest, fail-on fix-now (the default), fail-on-new with base-scan, junit,
+# CLI versions: label, commit, digest, fail-on fix-now (the default), fail-on-new with base-scan, junit, markdown,
 # object-key without an upload (with find-timeout), and config need Analyzer CLI v1.2.0 or later, the
 # default cli-version. Each one's description says so. The other inputs work with CLI v1.0.0 and later.
 # fail-on and timeout have no default here: unset, exein-ci-config.toml sets them, else the action's own.
@@ -77,6 +77,9 @@ inputs:
     required: false
   junit:
     description: 'Gate: path to write a JUnit XML report of the decision to, passed as --junit to analyzer scan gate: a test case for the gate, and one per blocking CVE. Written whether the gate passes, fails or gives no result. For a test-reporter action. Empty (the default) writes none. Needs CLI v1.2.0 or later'
+    required: false
+  markdown:
+    description: 'Gate: path to write the decision to as Markdown, passed as --markdown to analyzer scan gate: the summary, why the gate failed, the blocking CVEs, the counts and the evidence files. Written whether the gate passes, fails or gives no result. For an issue, a release or a commit. Empty (the default) writes none. Needs CLI v1.2.0 or later'
     required: false
   fail-on-new:
     description: 'Gate: compare the scan with base-scan, and fail on a new CVE at this severity or above that is reachable or unresolved: critical, high, medium or low. Empty (the default) compares nothing. Needs base-scan, and CLI v1.2.0 or later. Sets new, fixed, remaining and new-blocking'

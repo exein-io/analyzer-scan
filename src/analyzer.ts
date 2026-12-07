@@ -219,6 +219,10 @@ export interface GateReport {
   config?: { path: string; sha256: string } | null;
   /** Where each value came from (CLI v1.2.0). */
   sources?: GateSources | null;
+  /** The JUnit report once written, with `--junit` or the config file's `[report] junit` (CLI v1.2.0). */
+  'junit-path'?: string | null;
+  /** The Markdown report once written, with `--markdown` or the config file's `[report] markdown` (CLI v1.2.0). */
+  'markdown-path'?: string | null;
 }
 
 /** The report's ignored CVEs, read leniently: none from an older CLI, and only entries with an id. */
@@ -441,6 +445,8 @@ export interface GateArgs {
   comparison?: Comparison;
   /** The JUnit report's path. */
   junit?: string;
+  /** The Markdown report's path. */
+  markdown?: string;
   /** Passed as `--timeout` when set; unset, the config file or the CLI's default decides. */
   timeoutSeconds?: number;
   /**
@@ -469,6 +475,7 @@ export function scanGateArgs({
   config,
   comparison,
   junit,
+  markdown,
   timeoutSeconds,
   outDir,
 }: GateArgs): string[] {
@@ -483,6 +490,7 @@ export function scanGateArgs({
     ...(outDir ? ['--out-dir', outDir] : []),
     ...(comparison ? ['--fail-on-new', comparison.failOnNew, '--base-scan', comparison.baseScan] : []),
     ...(junit ? ['--junit', path.resolve(junit)] : []),
+    ...(markdown ? ['--markdown', path.resolve(markdown)] : []),
   ];
 }
 

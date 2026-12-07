@@ -248,6 +248,7 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
       ...gateConfig,
       ...(inputs.comparison ? { comparison: inputs.comparison } : {}),
       ...(inputs.junit ? { junit: inputs.junit } : {}),
+      ...(inputs.markdown ? { markdown: inputs.markdown } : {}),
       ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
     });
     deps.setOutput('scan-id', report['scan-id']);

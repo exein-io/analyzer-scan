@@ -138,6 +138,8 @@ export interface GateInputs extends Common {
   comparison?: Comparison;
   /** Where `scan gate --junit` writes its JUnit XML report (CLI v1.2.0). Unset: no report. */
   junit?: string;
+  /** Where `scan gate --markdown` writes its Markdown report (CLI v1.2.0). Unset: no report. */
+  markdown?: string;
   target: GateTarget;
   /**
    * The `timeout` input: how long the step waits for the scan, counted from its start. Unset when the input is,
@@ -362,6 +364,10 @@ export function parseInputs(getInput: GetInput, defaults: EventDefaults = {}): I
     const junit = getInput('junit').trim();
     if (junit) {
       gate.junit = junit;
+    }
+    const markdown = getInput('markdown').trim();
+    if (markdown) {
+      gate.markdown = markdown;
     }
     const byKey = getInput('object-key') && !getInput('file-path') && !getInput('scan-type');
     if (!byKey && getInput('find-timeout')) {
