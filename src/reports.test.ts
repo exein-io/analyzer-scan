@@ -203,6 +203,22 @@ describe('reportFiles', () => {
       url: 'https://analyzer.test/scans/scan-1',
     });
   });
+
+  it("takes the inputs' paths only from a CLI that names no such path, never an earlier run's file", () => {
+    const md = path.join(evidence, 'report.md');
+    const xml = path.join(evidence, 'junit.xml');
+    const notWritten = { ...decision(false), 'junit-path': null, 'markdown-path': null };
+    const older = { ...decision(false), 'junit-path': undefined, 'markdown-path': undefined };
+    const names = (r: GateReport) => reportFiles(r, md, xml).map((f) => f.name);
+    assert.deepEqual(names(notWritten), ['scan.json', 'scan-1-sbom.json', 'scan-1-vex.json']);
+    assert.deepEqual(names(older), [
+      'scan.json',
+      'scan-1-sbom.json',
+      'scan-1-vex.json',
+      'junit.xml',
+      'report.md',
+    ]);
+  });
 });
 
 describe('gitAuthEnv', () => {

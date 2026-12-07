@@ -148,6 +148,7 @@ export async function pushReports({
       log.warning(`Could not reach ${url}: no reports pushed.`);
       return 'not pushed';
     }
+    let lastRefusal = '';
     for (let attempt = 0; attempt < 3; attempt++) {
       if (found === 0) {
         if (
@@ -181,10 +182,12 @@ export async function pushReports({
         log.warning(`Could not commit the reports: ${commit.stderr.trim()}`);
         return 'not pushed';
       }
-      if ((await run('push', '-q', 'origin', `HEAD:${ref}`)).code === 0) {
+      const push = await run('push', '-q', 'origin', `HEAD:${ref}`);
+      if (push.code === 0) {
         log.info(`Pushed the reports to ${branch}: ${dir}/`);
         return 'pushed';
       }
+      lastRefusal = push.stderr.trim();
       // Rejected: another job pushed first or made the branch, or the token may not push. A branch that is still
       // missing was refused.
       found = await lookUp();
@@ -195,7 +198,12 @@ export async function pushReports({
         return 'not pushed';
       }
     }
-    log.warning(`Could not push the reports to ${branch} in 3 tries.`);
+    // Each try refused, though the branch exists: other jobs that kept pushing first, or a token or a branch rule
+    // that refuses the push.
+    log.warning(
+      `Could not push the reports to ${branch} in 3 tries${lastRefusal ? `: ${lastRefusal}` : ''}. ` +
+        'The token needs the contents: write permission, and a rule on the branch must let it push',
+    );
     return 'not pushed';
   } finally {
     fs.rmSync(clone, { recursive: true, force: true });

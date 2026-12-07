@@ -136,11 +136,24 @@ function runUrl(env: NodeJS.ProcessEnv): string {
     : 'the workflow run';
 }
 
+/**
+ * A report the gate wrote: the path in its JSON. Only a CLI that has no such field (undefined) falls back to the
+ * input's path; `null` says the CLI did not write it, so a file left there by an earlier run is not taken.
+ */
+function writtenPath(fromCli: string | null | undefined, input: string | undefined): string | undefined {
+  return (fromCli === undefined ? input : fromCli) || undefined;
+}
+
 /** The report.md the gate wrote: the path in its JSON, else the `markdown` input's. Undefined when there is none. */
 function readReport(report: GateReport, markdown: string | undefined, log: Logger): string | undefined {
-  const file = report['markdown-path'] || (markdown ? path.resolve(markdown) : undefined);
+  const written = writtenPath(report['markdown-path'], markdown);
+  const file = written ? path.resolve(written) : undefined;
   if (!file) {
-    log.warning('The gate wrote no report.md (it needs CLI v1.2.0 or later): the issue gets no report.');
+    log.warning(
+      markdown
+        ? 'The gate could not write report.md (see its log): the issue gets no report.'
+        : 'The gate wrote no report.md (it needs CLI v1.2.0 or later): the issue gets no report.',
+    );
     return undefined;
   }
   try {
@@ -162,8 +175,8 @@ export function reportFiles(report: GateReport, markdown?: string, junit?: strin
     report['sbom-path'],
     report['vex-path'],
     report['report-path'],
-    report['junit-path'] || junit,
-    report['markdown-path'] || markdown,
+    writtenPath(report['junit-path'], junit),
+    writtenPath(report['markdown-path'], markdown),
   ]) {
     if (!file) continue;
     const source = path.resolve(file);
