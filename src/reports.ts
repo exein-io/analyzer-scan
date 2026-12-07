@@ -1,6 +1,6 @@
 /**
  * The gate's reports in the repository (`commit-reports`): the files of a decision committed to a branch of
- * their own under `<object-key>/<label>/`. The same rules as `gate_reports_push` of the GitLab template and the
+ * their own under `<object-key>/<label>/`, or `<object-key>/tags/<label>/` for a tag. The same rules as `gate_reports_push` of the GitLab template and the
  * Jenkinsfile (ombrello, `clients/analyzer-cli/ci/`).
  */
 
@@ -94,7 +94,7 @@ export interface PushReportsArgs {
   url: string;
   token: string;
   branch: string;
-  /** The directory on the branch, `<object-key>/<label>`. */
+  /** The directory on the branch, `<object-key>/<label>` or `<object-key>/tags/<label>`. */
   dir: string;
   files: ReportFile[];
   subject: string;

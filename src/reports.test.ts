@@ -320,6 +320,24 @@ describe('the reports step', () => {
     );
   });
 
+  it('keeps every tag directory on a branch named tags, in any case', async () => {
+    await gate(false, { env: { ...ENV, GITHUB_REF_TYPE: 'tag', GITHUB_REF: 'refs/tags/v2.4.0' } });
+    for (const name of ['tags', 'Tags']) {
+      writeEvidence('passed');
+      await gate(true, { env: { ...ENV, GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: name } });
+    }
+    assert.deepEqual(
+      files()
+        .filter((f) => f.endsWith('report.md'))
+        .sort(),
+      [
+        'gateway-firmware/_Tags/report.md',
+        'gateway-firmware/_tags/report.md',
+        'gateway-firmware/tags/v2.4.0/report.md',
+      ],
+    );
+  });
+
   it('commits nothing on no decision (exit 2)', async () => {
     const r = await gate('no decision');
     assert.deepEqual(r.calls, []);

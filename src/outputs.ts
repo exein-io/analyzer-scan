@@ -230,7 +230,7 @@ export function gateOutputs(ctx: GateOutputsContext): Deps['gateOutputs'] {
       );
       return;
     }
-    if (env.GITHUB_REF_TYPE !== 'tag' && env.GITHUB_REF_PROTECTED !== 'true') {
+    if (!tagRun(env) && env.GITHUB_REF_PROTECTED !== 'true') {
       log.info(
         `${env.GITHUB_REF_NAME || 'The ref'} is not a protected branch or a tag: no issue, so a feature branch cannot close the issue a release branch still fails.`,
       );
@@ -301,11 +301,19 @@ export function gateOutputs(ctx: GateOutputsContext): Deps['gateOutputs'] {
     const verdict = report.passed ? 'passed' : 'failed';
     const { label, commit } = ctx.version;
     const files = reportFiles(report, ctx.markdown, ctx.junit);
+    const segment = pathSegment(label ?? commit ?? 'unknown');
+    // A branch named `tags` would replace every tag's directory: it takes `_tags`, in any case, as a macOS runner's
+    // file system ignores case.
+    const version = tagRun(env)
+      ? `tags/${segment}`
+      : segment.toLowerCase() === 'tags'
+        ? `_${segment}`
+        : segment;
     await pushReports({
       url,
       token,
       branch: outputs.reportsBranch,
-      dir: `${pathSegment(key)}/${tagRun(env) ? 'tags/' : ''}${pathSegment(label ?? commit ?? 'unknown')}`,
+      dir: `${pathSegment(key)}/${version}`,
       files,
       subject: `Exein Analyzer gate ${verdict}: ${key} ${label ?? `commit ${commit ?? 'unknown'}`}`,
       body: `Scan ${report['scan-id']}, commit ${commit ?? 'unknown'}, run ${runUrl(env)}.`,
