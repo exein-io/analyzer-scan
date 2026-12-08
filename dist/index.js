@@ -32423,7 +32423,9 @@ function installAnalyzerCli(version, apiKey, apiUrl, log, env = process.env) {
     log.info(`Installing Analyzer CLI (${version}) for ${platform}`);
     const archive = cliArchiveName(platform);
     const url = cliDownloadUrl(apiUrl, version, platform);
-    const checksumUrl = cliChecksumUrl(apiUrl, version, platform);
+    // The release workflow writes `analyzer-<target>.sha256`; the GitLab template and the Jenkinsfile also take
+    // `<archive>.sha256`, so the action reads both, in that order.
+    const checksumUrls = [cliChecksumUrl(apiUrl, version, platform), `${url}.sha256`];
     // A directory of its own, so a concurrent job on the same runner cannot swap the archive between the check and tar.
     const installDir = external_fs_namespaceObject.mkdtempSync(external_path_namespaceObject.join(env.RUNNER_TEMP || external_os_namespaceObject.tmpdir(), 'analyzer-cli-'));
     const archivePath = external_path_namespaceObject.join(installDir, 'analyzer.tar.gz');
@@ -32439,29 +32441,40 @@ function installAnalyzerCli(version, apiKey, apiUrl, log, env = process.env) {
         throw new Error(`Failed to download Analyzer CLI ${version} for ${platform} from the platform`);
     }
     let checksumFile;
+    let checksumUrl = checksumUrls[0];
+    for (const candidate of checksumUrls) {
+        try {
+            checksumFile = (0,external_child_process_namespaceObject.execFileSync)('curl', ['-fsSL', '-H', '@-', candidate], {
+                input: auth,
+                encoding: 'utf8',
+                stdio: ['pipe', 'pipe', 'inherit'],
+            });
+            checksumUrl = candidate;
+            break;
+        }
+        catch {
+            checksumFile = undefined;
+        }
+    }
+    // The archive goes once it is extracted, or refused, so runs on a runner without RUNNER_TEMP leave no archives.
     try {
-        checksumFile = (0,external_child_process_namespaceObject.execFileSync)('curl', ['-fsSL', '-H', '@-', checksumUrl], {
-            input: auth,
-            encoding: 'utf8',
-            stdio: ['pipe', 'pipe', 'inherit'],
+        verifyCliArchive({
+            archivePath,
+            archive,
+            checksumFile,
+            checksumUrl,
+            allowUnverified: env[ALLOW_UNVERIFIED_ENV] === '1',
+            log,
         });
+        try {
+            (0,external_child_process_namespaceObject.execFileSync)('tar', ['xzf', archivePath, '-C', installDir], { stdio: 'inherit' });
+        }
+        catch {
+            throw new Error(`Failed to extract Analyzer CLI ${version} for ${platform}`);
+        }
     }
-    catch {
-        checksumFile = undefined;
-    }
-    verifyCliArchive({
-        archivePath,
-        archive,
-        checksumFile,
-        checksumUrl,
-        allowUnverified: env[ALLOW_UNVERIFIED_ENV] === '1',
-        log,
-    });
-    try {
-        (0,external_child_process_namespaceObject.execFileSync)('tar', ['xzf', archivePath, '-C', installDir], { stdio: 'inherit' });
-    }
-    catch {
-        throw new Error(`Failed to extract Analyzer CLI ${version} for ${platform}`);
+    finally {
+        external_fs_namespaceObject.rmSync(archivePath, { force: true });
     }
     const analyzerPath = external_path_namespaceObject.join(installDir, 'analyzer');
     external_fs_namespaceObject.chmodSync(analyzerPath, 0o755);

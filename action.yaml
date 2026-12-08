@@ -57,7 +57,7 @@ inputs:
 
   # CLI
   cli-version:
-    description: 'Analyzer CLI release to run. Defaults to v1.2.0, the release this major of the action is built for. An older CLI refuses the inputs that need v1.2.0. The action checks the archive against the release's analyzer-<target>.sha256 and fails without it; for v1.0.0 or v1.1.0, which have none, set ANALYZER_CLI_ALLOW_UNVERIFIED: 1 in the step env'
+    description: "Analyzer CLI release to run. Defaults to v1.2.0, the release this major of the action is built for. An older CLI refuses the inputs that need v1.2.0. The action checks the archive against the release's analyzer-<target>.sha256 and fails without it; for v1.0.0 or v1.1.0, which have none, set ANALYZER_CLI_ALLOW_UNVERIFIED: 1 in the step env"
     required: false
     default: 'v1.2.0'
 
