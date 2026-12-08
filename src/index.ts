@@ -63,7 +63,7 @@ async function main() {
       });
     }
 
-    const analyzerPath = installAnalyzerCli(inputs.cliVersion, inputs.apiKey, inputs.apiUrl, core.info);
+    const analyzerPath = installAnalyzerCli(inputs.cliVersion, inputs.apiKey, inputs.apiUrl, core);
     const deps: Deps = {
       cli: spawnCli(analyzerPath, core.info),
       log: core,

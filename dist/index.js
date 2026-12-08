@@ -32335,6 +32335,7 @@ async function scanGate(cli, env, args) {
 
 
 
+
 function detectPlatform() {
     let osPart;
     switch (external_os_namespaceObject.platform()) {
@@ -32361,31 +32362,110 @@ function detectPlatform() {
     return `${archPart}-${osPart}`;
 }
 /** The platform serves the CLI under the API root, `/api`, also when `api-url` is the `/api/v2` form. */
-function cliDownloadUrl(apiUrl, version, platform) {
+function releaseUrl(apiUrl, version) {
     const root = apiUrl.replace(/\/+$/, '').replace(/\/api\/v2$/, '/api');
-    return `${root}/releases/analyzer-cli/${encodeURIComponent(version)}/analyzer-${platform}.tar.gz`;
+    return `${root}/releases/analyzer-cli/${encodeURIComponent(version)}`;
 }
-function installAnalyzerCli(version, apiKey, apiUrl, info) {
+/** The name of the CLI's archive for `platform`, as the release publishes it. */
+function cliArchiveName(platform) {
+    return `analyzer-${platform}.tar.gz`;
+}
+function cliDownloadUrl(apiUrl, version, platform) {
+    return `${releaseUrl(apiUrl, version)}/${cliArchiveName(platform)}`;
+}
+/** The archive's checksum, which the release publishes next to it as `analyzer-<target>.sha256`. */
+function cliChecksumUrl(apiUrl, version, platform) {
+    return `${releaseUrl(apiUrl, version)}/analyzer-${platform}.sha256`;
+}
+/**
+ * The sha256 that a checksum file gives `archive`: from its line (`<sha256>  <archive>`, or `*<archive>` in
+ * binary mode), or from a file of the hash alone, as the GitLab template and the Jenkinsfile read it.
+ */
+function expectedSha256(checksumFile, archive) {
+    for (const line of checksumFile.split('\n')) {
+        const fields = line.trim().split(/\s+/).filter(Boolean);
+        if ((fields.length === 2 && (fields[1] === archive || fields[1] === `*${archive}`)) ||
+            fields.length === 1) {
+            return /^[0-9a-f]{64}$/i.test(fields[0]) ? fields[0].toLowerCase() : undefined;
+        }
+    }
+    return undefined;
+}
+/** The step's `env` asks to run a CLI release that has no checksum, as the GitLab template and the Jenkinsfile let it. */
+const ALLOW_UNVERIFIED_ENV = 'ANALYZER_CLI_ALLOW_UNVERIFIED';
+/**
+ * Checks the downloaded archive against its checksum file, before anything extracts it, and throws on a mismatch.
+ * `checksumFile` undefined: the checksum could not be downloaded, which fails too, unless `allowUnverified`.
+ */
+function verifyCliArchive({ archivePath, archive, checksumFile, checksumUrl, allowUnverified, log, }) {
+    if (checksumFile === undefined) {
+        if (allowUnverified) {
+            log.warning(`Could not download the checksum of ${archive} (${checksumUrl}): running the Analyzer CLI unchecked, as ${ALLOW_UNVERIFIED_ENV}=1 asks.`);
+            return;
+        }
+        throw new Error(`Could not download the checksum of ${archive} (${checksumUrl}), so the Analyzer CLI cannot be checked and does not run. ` +
+            'If the platform was down, rerun the job. ' +
+            `A release published before checksums, such as v1.1.0, has none: to run it unchecked, set ${ALLOW_UNVERIFIED_ENV}: '1' in the step's env.`);
+    }
+    const expected = expectedSha256(checksumFile, archive);
+    if (!expected) {
+        throw new Error(`The checksum file ${checksumUrl} names no sha256 for ${archive}, so the Analyzer CLI cannot be checked.`);
+    }
+    const actual = (0,external_crypto_namespaceObject.createHash)('sha256').update(external_fs_namespaceObject.readFileSync(archivePath)).digest('hex');
+    if (actual !== expected) {
+        throw new Error(`The sha256 of the downloaded ${archive} is ${actual}, not ${expected} as ${checksumUrl} says: ` +
+            'the Analyzer CLI was not extracted or run.');
+    }
+    log.info(`Checked ${archive} against its sha256`);
+}
+function installAnalyzerCli(version, apiKey, apiUrl, log, env = process.env) {
     const platform = detectPlatform();
-    info(`Installing Analyzer CLI (${version}) for ${platform}`);
+    log.info(`Installing Analyzer CLI (${version}) for ${platform}`);
+    const archive = cliArchiveName(platform);
     const url = cliDownloadUrl(apiUrl, version, platform);
+    const checksumUrl = cliChecksumUrl(apiUrl, version, platform);
     const installDir = external_path_namespaceObject.join(external_os_namespaceObject.tmpdir(), 'analyzer-cli');
     external_fs_namespaceObject.mkdirSync(installDir, { recursive: true });
     const archivePath = external_path_namespaceObject.join(installDir, 'analyzer.tar.gz');
+    // The header goes in on stdin (-H @-), so the key stays out of the process list.
+    const auth = `Authorization: Bearer ${apiKey}\n`;
     try {
-        // The header goes in on stdin (-H @-), so the key stays out of the process list.
         (0,external_child_process_namespaceObject.execFileSync)('curl', ['-fsSL', '-H', '@-', '-o', archivePath, url], {
-            input: `Authorization: Bearer ${apiKey}\n`,
+            input: auth,
             stdio: ['pipe', 'inherit', 'inherit'],
         });
-        (0,external_child_process_namespaceObject.execFileSync)('tar', ['xzf', archivePath, '-C', installDir], { stdio: 'inherit' });
     }
     catch {
         throw new Error(`Failed to download Analyzer CLI ${version} for ${platform} from the platform`);
     }
+    let checksumFile;
+    try {
+        checksumFile = (0,external_child_process_namespaceObject.execFileSync)('curl', ['-fsSL', '-H', '@-', checksumUrl], {
+            input: auth,
+            encoding: 'utf8',
+            stdio: ['pipe', 'pipe', 'inherit'],
+        });
+    }
+    catch {
+        checksumFile = undefined;
+    }
+    verifyCliArchive({
+        archivePath,
+        archive,
+        checksumFile,
+        checksumUrl,
+        allowUnverified: env[ALLOW_UNVERIFIED_ENV] === '1',
+        log,
+    });
+    try {
+        (0,external_child_process_namespaceObject.execFileSync)('tar', ['xzf', archivePath, '-C', installDir], { stdio: 'inherit' });
+    }
+    catch {
+        throw new Error(`Failed to extract Analyzer CLI ${version} for ${platform}`);
+    }
     const analyzerPath = external_path_namespaceObject.join(installDir, 'analyzer');
     external_fs_namespaceObject.chmodSync(analyzerPath, 0o755);
-    info(`Analyzer CLI installed at ${analyzerPath}`);
+    log.info(`Analyzer CLI installed at ${analyzerPath}`);
     return analyzerPath;
 }
 
@@ -33711,7 +33791,7 @@ async function main() {
                 tempDir,
             });
         }
-        const analyzerPath = installAnalyzerCli(inputs.cliVersion, inputs.apiKey, inputs.apiUrl, info);
+        const analyzerPath = installAnalyzerCli(inputs.cliVersion, inputs.apiKey, inputs.apiUrl, core_namespaceObject);
         const deps = {
             cli: spawnCli(analyzerPath, info),
             log: core_namespaceObject,

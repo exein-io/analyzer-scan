@@ -36,7 +36,7 @@ To keep the v2 behavior, set `fail-on: critical`. It works as before:
     fail-on: critical # the default of v2
 ```
 
-Set it too when the step pins `cli-version` to a release older than v1.2.0, or runs against an Analyzer server that does not send the fix-now count yet, such as an older on-prem deployment. There the default `fix-now` comes to no decision, and the step fails with the CLI's error. Steps that already set `fail-on` gate as they did in v2. Steps with `gate: false` or `gate: status` don't read `fail-on`, so nothing changes for them.
+Set it too when the step pins `cli-version` to a release older than v1.2.0, or runs against an Analyzer server that does not send the fix-now count yet, such as an older on-prem deployment. There the default `fix-now` comes to no decision, and the step fails with the CLI's error. A step that pins v1.0.0 or v1.1.0 also needs `ANALYZER_CLI_ALLOW_UNVERIFIED: '1'` in its `env`, as those releases have no [checksum](#cli-versions) on the platform. Steps that already set `fail-on` gate as they did in v2. Steps with `gate: false` or `gate: status` don't read `fail-on`, so nothing changes for them.
 
 ## Upgrading from v1
 
@@ -809,6 +809,8 @@ The action runs the Analyzer CLI release of `cli-version`, `v1.2.0` by default. 
 | `object-key` without `file-path` and `scan-type`, and `find-timeout` | `scan gate --object-key --find-timeout` | CLI v1.2.0 |
 
 Every other input works with CLI v1.0.0 and later. To pin an older CLI, set `fail-on` to a severity, such as `critical`, and leave the inputs above unset. The `commit` default on a pull request (the head commit as `GITHUB_SHA`) is the exception: an older CLI ignores it.
+
+The action checks the CLI before it runs it. It downloads `analyzer-<target>.sha256`, which the release publishes next to the archive, with the same API key, and compares the archive's sha256 with it before extracting it. On a mismatch the step fails and the CLI never runs. The step also fails when it can't download the checksum. The platform answers 500 both for a missing file and when it has trouble, so rerun the job first. The releases published before checksums, v1.0.0 and v1.1.0, have none on the platform. To run one of them unchecked, set `ANALYZER_CLI_ALLOW_UNVERIFIED: '1'` in the step's `env`; the step then warns instead of failing. A mismatch fails the step even then.
 
 ## Outputs
 
