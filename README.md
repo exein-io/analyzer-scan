@@ -20,6 +20,7 @@ The action is a thin wrapper around the [Analyzer CLI](https://github.com/exein-
 v3 changes what the gate fails on by default (RFC D6, ADR D-083):
 
 - `fail-on` defaults to `fix-now` instead of `critical`, unless an [`exein-ci-config.toml`](#configure-with-exein-ci-configtoml) sets it. A gate without `fail-on` now fails on any [fix-now CVE](#gate-on-fix-now), reachable and in CISA KEV or above the EPSS threshold, whatever its severity, and no longer on a reachable or unresolved critical CVE that is not fix-now.
+- On a `pull_request` event the gate [comments its result](#pull-request-comment) on the pull request, which v2 didn't. The comment uses the workflow's token, so the job needs `permissions: pull-requests: write`. Without it the comment only warns. Set `pr-comment: 'false'` to turn it off.
 - `cli-version` defaults to `v1.2.0`, the first CLI release with the fix-now gate.
 - `timeout` defaults to `1h` instead of v2's (and the v3 draft's) `5h30m`, so a stuck gate no longer holds a runner for hours. A scan that takes longer needs `[gate] timeout` in [`exein-ci-config.toml`](#configure-with-exein-ci-configtoml) or the `timeout` input, and a job `timeout-minutes` above it plus the upload. Out of time, the gate fails with no decision.
 
@@ -669,6 +670,12 @@ jobs:
           commit-reports: 'true'
 ```
 
+Unlike `issue-on-fail`, `commit-reports` also pushes on a `pull_request` run and from a branch that isn't protected. A pull request run pushes under `<object-key>/<pr-branch>/`, its head branch, such as `gateway-firmware/feat_login/`, so each pull request adds a directory and a commit to `reports-branch`. To keep that branch for release evidence, turn `commit-reports` on only in the workflows that gate releases, or leave pull requests out with an expression:
+
+```yaml
+          commit-reports: ${{ github.event_name != 'pull_request' }}
+```
+
 Add `issues: write` and `issue-on-fail: 'true'` for both. If you protect `reports-branch` with a ruleset, let the token's actor push to it. A pull request from a fork gets a read-only token, so its push fails with a warning.
 
 A public repository's reports branch would show the blocking CVEs, the SBOM and the VEX to anyone, so the gate pushes none there unless `public-reports` is `'true'`. It pushes over HTTPS only (plain http with `EXEIN_GATE_ALLOW_HTTP: '1'`, as above). git gets the token as an `http.extraheader` from its environment, as `actions/checkout` sends it, so it is in neither the remote URL nor a command line, and the step masks it in the log. A push that fails is a warning, and the step's result stays the gate's.
@@ -736,7 +743,7 @@ The step sets `new`, `fixed` and `remaining`, the CVEs only in the scan, only in
 
 Without a comparison the outputs are empty and the line is left out. The comparison needs Analyzer CLI v1.2.0 or later, and a server with the CVE comparison. Both scans must be of the same object. The base scan is named by its id: the action doesn't look up the last release itself.
 
-Docker images are not classified for reachability yet. Until they are, each CVE of a Docker scan counts as unresolved, so every one at `fail-on` or above blocks.
+Docker images are classified for reachability as firmware is, so the default `fail-on: fix-now` gates them too. On the dev platform, an `alpine:3.12.0` image had 9 fix-now CVEs and failed the gate.
 
 The gate decides on final counts only, after the scan finished and its classification settled.
 
@@ -788,7 +795,7 @@ Release gate inputs:
 | `issue-on-fail` | no | `false` | [Open an issue when the gate fails](#an-issue-when-the-gate-fails), or comment on the object's open one; comment on it and close it when the gate passes. Only from a protected branch or a tag, and only in a private repository unless `public-issues` is `'true'`. Read only by `gate: 'true'` |
 | `issue-label` | no | `exein-gate` | The issue's label; the gate finds the open issue by it |
 | `public-issues` | no | `false` | Let `issue-on-fail` file its issue in a public repository too, where it shows the blocking CVEs to anyone |
-| `commit-reports` | no | `false` | On a decision, [commit the gate's reports](#the-reports-in-the-repository) to `reports-branch` under `<object-key>/<label>/`, or `<object-key>/tags/<label>/` for a run on a tag, with `[skip ci]`. Only in a private repository unless `public-reports` is `'true'`. Read only by `gate: 'true'` |
+| `commit-reports` | no | `false` | On a decision, [commit the gate's reports](#the-reports-in-the-repository) to `reports-branch` under `<object-key>/<label>/`, or `<object-key>/tags/<label>/` for a run on a tag, with `[skip ci]`. Also on a pull request, under `<object-key>/<pr-branch>/`. Only in a private repository unless `public-reports` is `'true'`. Read only by `gate: 'true'` |
 | `reports-branch` | no | `exein-reports` | The branch `commit-reports` pushes to, made on the first push with no history of its own |
 | `public-reports` | no | `false` | Let `commit-reports` push in a public repository too, where the branch shows the blocking CVEs, the SBOM and the VEX to anyone |
 
