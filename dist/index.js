@@ -32384,9 +32384,9 @@ function cliChecksumUrl(apiUrl, version, platform) {
 function expectedSha256(checksumFile, archive) {
     for (const line of checksumFile.split('\n')) {
         const fields = line.trim().split(/\s+/).filter(Boolean);
-        if ((fields.length === 2 && (fields[1] === archive || fields[1] === `*${archive}`)) ||
-            fields.length === 1) {
-            return /^[0-9a-f]{64}$/i.test(fields[0]) ? fields[0].toLowerCase() : undefined;
+        const names = (fields.length === 2 && (fields[1] === archive || fields[1] === `*${archive}`)) || fields.length === 1;
+        if (names && /^[0-9a-f]{64}$/i.test(fields[0])) {
+            return fields[0].toLowerCase();
         }
     }
     return undefined;
@@ -32424,8 +32424,8 @@ function installAnalyzerCli(version, apiKey, apiUrl, log, env = process.env) {
     const archive = cliArchiveName(platform);
     const url = cliDownloadUrl(apiUrl, version, platform);
     const checksumUrl = cliChecksumUrl(apiUrl, version, platform);
-    const installDir = external_path_namespaceObject.join(external_os_namespaceObject.tmpdir(), 'analyzer-cli');
-    external_fs_namespaceObject.mkdirSync(installDir, { recursive: true });
+    // A directory of its own, so a concurrent job on the same runner cannot swap the archive between the check and tar.
+    const installDir = external_fs_namespaceObject.mkdtempSync(external_path_namespaceObject.join(env.RUNNER_TEMP || external_os_namespaceObject.tmpdir(), 'analyzer-cli-'));
     const archivePath = external_path_namespaceObject.join(installDir, 'analyzer.tar.gz');
     // The header goes in on stdin (-H @-), so the key stays out of the process list.
     const auth = `Authorization: Bearer ${apiKey}\n`;

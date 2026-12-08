@@ -60,6 +60,7 @@ describe('expectedSha256', () => {
     const other = `${'0'.repeat(64)}  analyzer-aarch64-unknown-linux-gnu.tar.gz\n`;
     assert.equal(expectedSha256(`${other}${HASH}  ${ARCHIVE}\n`, ARCHIVE), HASH);
     assert.equal(expectedSha256(other, ARCHIVE), undefined);
+    assert.equal(expectedSha256(`# sha256\n${HASH}  ${ARCHIVE}\n`, ARCHIVE), HASH);
   });
 
   it('refuses what is not a sha256', () => {

@@ -60,11 +60,10 @@ export function cliChecksumUrl(apiUrl: string, version: string, platform: string
 export function expectedSha256(checksumFile: string, archive: string): string | undefined {
   for (const line of checksumFile.split('\n')) {
     const fields = line.trim().split(/\s+/).filter(Boolean);
-    if (
-      (fields.length === 2 && (fields[1] === archive || fields[1] === `*${archive}`)) ||
-      fields.length === 1
-    ) {
-      return /^[0-9a-f]{64}$/i.test(fields[0]) ? fields[0].toLowerCase() : undefined;
+    const names =
+      (fields.length === 2 && (fields[1] === archive || fields[1] === `*${archive}`)) || fields.length === 1;
+    if (names && /^[0-9a-f]{64}$/i.test(fields[0])) {
+      return fields[0].toLowerCase();
     }
   }
   return undefined;
@@ -136,8 +135,8 @@ export function installAnalyzerCli(
   const url = cliDownloadUrl(apiUrl, version, platform);
   const checksumUrl = cliChecksumUrl(apiUrl, version, platform);
 
-  const installDir = path.join(os.tmpdir(), 'analyzer-cli');
-  fs.mkdirSync(installDir, { recursive: true });
+  // A directory of its own, so a concurrent job on the same runner cannot swap the archive between the check and tar.
+  const installDir = fs.mkdtempSync(path.join(env.RUNNER_TEMP || os.tmpdir(), 'analyzer-cli-'));
   const archivePath = path.join(installDir, 'analyzer.tar.gz');
   // The header goes in on stdin (-H @-), so the key stays out of the process list.
   const auth = `Authorization: Bearer ${apiKey}\n`;
