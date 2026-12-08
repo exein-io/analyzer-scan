@@ -33621,7 +33621,12 @@ function gateOutputs(ctx) {
             return;
         }
         if (!tagRun(env) && env.GITHUB_REF_PROTECTED !== 'true') {
-            log.info(`${env.GITHUB_REF_NAME || 'The ref'} is not a protected branch or a tag: no issue, so a feature branch cannot close the issue a release branch still fails.`);
+            // A warning, not an info line: else a first push to a feature branch looks like issue-on-fail is broken.
+            const ref = env.GITHUB_REF_NAME || 'this ref';
+            log.warning(`issue-on-fail: ${ref} is not a protected branch or a tag, so the gate files no issue: ` +
+                'a feature branch must not close the issue a release branch still fails. ' +
+                `To file issues from ${ref}, protect it with a branch protection rule or a ruleset; ` +
+                'else turn issue-on-fail on only in the workflows that gate protected branches and tags.');
             return;
         }
         if (!token) {

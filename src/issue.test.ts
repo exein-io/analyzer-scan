@@ -369,6 +369,7 @@ describe('the issue step', () => {
       assert.equal(gh.issues[0].state, 'open');
       assert.deepEqual(gh.issues[0].comments, []);
       assert.match(log.infos[0], /^A pull request event: no issue/);
+      assert.deepEqual(log.warnings, []);
     });
   }
 
@@ -378,10 +379,12 @@ describe('the issue step', () => {
       env: { ...ENV, GITHUB_REF_NAME: 'feat/x', GITHUB_REF_PROTECTED: 'false' },
     });
     assert.equal(gh.issues[0].state, 'open');
-    assert.equal(
-      log.infos[0],
-      'feat/x is not a protected branch or a tag: no issue, so a feature branch cannot close the issue a release branch still fails.',
-    );
+    assert.deepEqual(log.warnings, [
+      'issue-on-fail: feat/x is not a protected branch or a tag, so the gate files no issue: ' +
+        'a feature branch must not close the issue a release branch still fails. ' +
+        'To file issues from feat/x, protect it with a branch protection rule or a ruleset; ' +
+        'else turn issue-on-fail on only in the workflows that gate protected branches and tags.',
+    ]);
   });
 
   it('files from a tag', async () => {
