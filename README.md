@@ -226,7 +226,7 @@ The CLI reads no organisation policy from Exein yet, so this file is the whole p
 
 The job summary says where `fail-on` came from: the input, the file, or the default.
 
-The JSON schema of the file is published at `schema/exein-ci-config.v1.json` in this repository by each CLI release, so editors that read the `#:schema` line complete and check the keys.
+The JSON schema of the file is [`schema/exein-ci-config.v1.json`](schema/exein-ci-config.v1.json) in this repository, so editors that read the `#:schema` line complete and check the keys. It is the output of `analyzer config schema` of the CLI release this major of the action defaults to; `analyzer config schema` prints the schema of the CLI you run.
 
 ### Send the build's VEX
 

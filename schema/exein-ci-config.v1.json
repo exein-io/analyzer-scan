@@ -1,0 +1,204 @@
+{
+  "$id": "https://raw.githubusercontent.com/exein-io/analyzer-scan/v3/schema/exein-ci-config.v1.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "CveSection": {
+      "additionalProperties": false,
+      "description": "`[gate.cve]`.",
+      "properties": {
+        "fail-on": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/FailOn"
+            }
+          ],
+          "description": "The lowest severity whose reachable or unresolved CVEs fail the\ngate; fix-now fails on any fix-now CVE (reachable, and in CISA KEV\nor EPSS >= 0.30); none only reports. Flag: --fail-on. Default\nfix-now with this file (the CLI without a file: critical)."
+        },
+        "fail-on-new": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Severity"
+            }
+          ],
+          "description": "Also fail on the CVEs that are new against the base scan\n(--base-scan), at or above this severity, reachable or unresolved.\nWithout a base scan the rule is skipped with a warning. Flag:\n--fail-on-new."
+        },
+        "ignore": {
+          "description": "Accepted risks: CVEs that do not fail the gate until a date. They\napply to the gate only, and stay visible as ignored in its reports.\nNot applied under `fail-on = \"fix-now\"`, whose server count names\nno CVE; they apply with a severity `fail-on` and to `fail-on-new`.\nFor a CVE that does not affect the image, publish a build VEX\ninstead (`scan new --vex`).",
+          "items": {
+            "$ref": "#/definitions/Ignore"
+          },
+          "type": "array"
+        },
+        "new-against": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/NewAgainst"
+            }
+          ],
+          "description": "Where the base scan of fail-on-new comes from: only \"flag\"\n(--base-scan) in version 1."
+        }
+      },
+      "type": "object"
+    },
+    "FailOn": {
+      "description": "The lowest severity that blocks a release; `fix-now`, the fix-now CVEs;\nor `none`, which only reports.",
+      "oneOf": [
+        {
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low",
+            "none"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "fix-now",
+          "description": "Any fix-now CVE blocks; no severity does.",
+          "type": "string"
+        }
+      ]
+    },
+    "GateSection": {
+      "additionalProperties": false,
+      "description": "`[gate]`.",
+      "properties": {
+        "cve": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/CveSection"
+            }
+          ],
+          "description": "The CVE gate."
+        },
+        "find-timeout": {
+          "description": "With --object-key: how long to look again for the commit's scan\nwhen it is not there yet; 0 looks once. Flag: --find-timeout.\nDefault 2m.",
+          "examples": [
+            "2m",
+            "0"
+          ],
+          "minLength": 1,
+          "type": "string"
+        },
+        "timeout": {
+          "description": "How long `scan gate` waits for a decision, from the command's start,\nsuch as 5h30m, 90m or 45s. Flag: --timeout. Default 1h. Out of time,\nthe gate exits 2 with no decision.",
+          "examples": [
+            "5h30m",
+            "90m",
+            "45s"
+          ],
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "Ignore": {
+      "additionalProperties": false,
+      "description": "One `[[gate.cve.ignore]]`: a CVE that does not fail the gate until\n`expires`.",
+      "properties": {
+        "components": {
+          "default": [],
+          "description": "Only on these components, by name (the VEX's components[].name).\nThe CVE is ignored only when every component it blocks on is\nlisted. Empty or absent: on any component.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "expires": {
+          "description": "The last day the entry applies, a TOML date such as 2027-01-31\n(no quotes). After it the CVE blocks again, with a warning.",
+          "format": "date",
+          "type": "string"
+        },
+        "id": {
+          "description": "The CVE's id, as the VEX's vulnerabilities[].id, such as\nCVE-2023-4911.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why the risk is accepted, such as a ticket. Required.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "reason",
+        "expires"
+      ],
+      "type": "object"
+    },
+    "NewAgainst": {
+      "description": "The base of `fail-on-new`.",
+      "oneOf": [
+        {
+          "const": "flag",
+          "description": "The scan of --base-scan.",
+          "type": "string"
+        }
+      ]
+    },
+    "ReportSection": {
+      "additionalProperties": false,
+      "description": "`[report]`.",
+      "properties": {
+        "junit": {
+          "description": "Also write the decision as a `JUnit` XML report to this path. Flag:\n--junit.",
+          "type": "string"
+        },
+        "markdown": {
+          "description": "Also write the decision as a Markdown report to this path. Flag:\n--markdown.",
+          "type": "string"
+        },
+        "out-dir": {
+          "description": "Where the SBOM, the VEX and the PDF report go. Flag: --out-dir.\nDefault: the working directory.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "Severity": {
+      "description": "A severity a gate can block on, most severe first.",
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low"
+      ],
+      "type": "string"
+    }
+  },
+  "description": "`exein-ci-config.toml`, version 1: the release gate's policy for\n`analyzer scan gate`. Flags win over the file, and the file over the\nbuilt-in defaults. The CLI reads no organisation policy from Exein yet,\nso this file is the whole policy and can loosen the gate as well as\ntighten it; an organisation policy will be the floor once the CLI reads it.",
+  "properties": {
+    "gate": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/GateSection"
+        }
+      ],
+      "description": "What fails the gate, and how long it waits."
+    },
+    "report": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ReportSection"
+        }
+      ],
+      "description": "Where `scan gate` writes its files."
+    },
+    "version": {
+      "const": 1,
+      "description": "The file format's version, not the CLI's: 1.",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version"
+  ],
+  "title": "Exein CI config",
+  "type": "object"
+}
