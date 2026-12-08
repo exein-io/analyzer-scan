@@ -231,14 +231,19 @@ export function gateOutputs(ctx: GateOutputsContext): Deps['gateOutputs'] {
       return;
     }
     if (!tagRun(env) && env.GITHUB_REF_PROTECTED !== 'true') {
-      // A warning, not an info line: else a first push to a feature branch looks like issue-on-fail is broken.
+      // A failure warns, else a first push to a feature branch looks like issue-on-fail is broken. A pass,
+      // which would only close an issue, stays an info line, so a passing feature branch is not noisy.
       const ref = env.GITHUB_REF_NAME || 'this ref';
-      log.warning(
+      const message =
         `issue-on-fail: ${ref} is not a protected branch or a tag, so the gate files no issue: ` +
-          'a feature branch must not close the issue a release branch still fails. ' +
-          `To file issues from ${ref}, protect it with a branch protection rule or a ruleset; ` +
-          'else turn issue-on-fail on only in the workflows that gate protected branches and tags.',
-      );
+        'a feature branch must not close the issue a release branch still fails. ' +
+        `To file issues from ${ref}, protect it with a branch protection rule or a ruleset; ` +
+        'else turn issue-on-fail on only in the workflows that gate protected branches and tags.';
+      if (report.passed) {
+        log.info(message);
+      } else {
+        log.warning(message);
+      }
       return;
     }
     if (!token) {

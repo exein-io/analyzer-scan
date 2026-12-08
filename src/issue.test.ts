@@ -373,18 +373,25 @@ describe('the issue step', () => {
     });
   }
 
-  it('does nothing on a branch that is not protected', async () => {
+  const UNPROTECTED =
+    'issue-on-fail: feat/x is not a protected branch or a tag, so the gate files no issue: ' +
+    'a feature branch must not close the issue a release branch still fails. ' +
+    'To file issues from feat/x, protect it with a branch protection rule or a ruleset; ' +
+    'else turn issue-on-fail on only in the workflows that gate protected branches and tags.';
+  const FEATURE = { ...ENV, GITHUB_REF_NAME: 'feat/x', GITHUB_REF_PROTECTED: 'false' };
+
+  it('files nothing on a branch that is not protected, and warns when the gate fails there', async () => {
+    const log = await gate(gh, false, { env: FEATURE });
+    assert.deepEqual(gh.issues, []);
+    assert.deepEqual(log.warnings, [UNPROTECTED]);
+  });
+
+  it('does not close the issue from a branch that is not protected, and only says so when the gate passes', async () => {
     await gate(gh, false);
-    const log = await gate(gh, true, {
-      env: { ...ENV, GITHUB_REF_NAME: 'feat/x', GITHUB_REF_PROTECTED: 'false' },
-    });
+    const log = await gate(gh, true, { env: FEATURE });
     assert.equal(gh.issues[0].state, 'open');
-    assert.deepEqual(log.warnings, [
-      'issue-on-fail: feat/x is not a protected branch or a tag, so the gate files no issue: ' +
-        'a feature branch must not close the issue a release branch still fails. ' +
-        'To file issues from feat/x, protect it with a branch protection rule or a ruleset; ' +
-        'else turn issue-on-fail on only in the workflows that gate protected branches and tags.',
-    ]);
+    assert.deepEqual(log.warnings, []);
+    assert.ok(log.infos.includes(UNPROTECTED));
   });
 
   it('files from a tag', async () => {
