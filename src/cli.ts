@@ -55,7 +55,7 @@ export function cliChecksumUrl(apiUrl: string, version: string, platform: string
 
 /**
  * The sha256 that a checksum file gives `archive`: from its line (`<sha256>  <archive>`, or `*<archive>` in
- * binary mode), or from a file of the hash alone, as the GitLab template and the Jenkinsfile read it.
+ * binary mode), or from a file of the hash alone.
  */
 export function expectedSha256(checksumFile: string, archive: string): string | undefined {
   for (const line of checksumFile.split('\n')) {
@@ -69,7 +69,7 @@ export function expectedSha256(checksumFile: string, archive: string): string | 
   return undefined;
 }
 
-/** The step's `env` asks to run a CLI release that has no checksum, as the GitLab template and the Jenkinsfile let it. */
+/** The step's `env` asks to run a CLI release that has no checksum. */
 export const ALLOW_UNVERIFIED_ENV = 'ANALYZER_CLI_ALLOW_UNVERIFIED';
 
 /**
@@ -133,8 +133,7 @@ export function installAnalyzerCli(
 
   const archive = cliArchiveName(platform);
   const url = cliDownloadUrl(apiUrl, version, platform);
-  // The release workflow writes `analyzer-<target>.sha256`; the GitLab template and the Jenkinsfile also take
-  // `<archive>.sha256`, so the action reads both, in that order.
+  // Releases publish `analyzer-<target>.sha256`; `<archive>.sha256` is the fallback.
   const checksumUrls = [cliChecksumUrl(apiUrl, version, platform), `${url}.sha256`];
 
   // A directory of its own, so a concurrent job on the same runner cannot swap the archive between the check and tar.

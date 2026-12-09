@@ -31792,7 +31792,7 @@ const FAIL_ON_SEVERITIES = ['critical', 'high', 'medium', 'low'];
  */
 const FAIL_ON_VALUES = [...FAIL_ON_SEVERITIES, 'fix-now', 'none'];
 /**
- * What `fail-on` gates on when neither the input nor a config file sets it: the fix-now CVEs (RFC D6, ADR D-083).
+ * What `fail-on` gates on when neither the input nor a config file sets it: the fix-now CVEs.
  * The action passes it to the CLI itself, since the bare CLI defaults to `critical`. v2 gated on `critical`, which
  * still works when set.
  */
@@ -32053,7 +32053,7 @@ function parseBoolean(getInput, name, fallback) {
 function parsePrComment(getInput) {
     return parseBoolean(getInput, 'pr-comment', true);
 }
-/** The label of the gate's issue when `issue-label` is empty, as in the GitLab template and the Jenkinsfile. */
+/** The label of the gate's issue when `issue-label` is empty. */
 const DEFAULT_ISSUE_LABEL = 'exein-gate';
 /** The branch `commit-reports` pushes to when `reports-branch` is empty. */
 const DEFAULT_REPORTS_BRANCH = 'exein-reports';
@@ -32379,7 +32379,7 @@ function cliChecksumUrl(apiUrl, version, platform) {
 }
 /**
  * The sha256 that a checksum file gives `archive`: from its line (`<sha256>  <archive>`, or `*<archive>` in
- * binary mode), or from a file of the hash alone, as the GitLab template and the Jenkinsfile read it.
+ * binary mode), or from a file of the hash alone.
  */
 function expectedSha256(checksumFile, archive) {
     for (const line of checksumFile.split('\n')) {
@@ -32391,7 +32391,7 @@ function expectedSha256(checksumFile, archive) {
     }
     return undefined;
 }
-/** The step's `env` asks to run a CLI release that has no checksum, as the GitLab template and the Jenkinsfile let it. */
+/** The step's `env` asks to run a CLI release that has no checksum. */
 const ALLOW_UNVERIFIED_ENV = 'ANALYZER_CLI_ALLOW_UNVERIFIED';
 /**
  * Checks the downloaded archive against its checksum file, before anything extracts it, and throws on a mismatch.
@@ -32423,8 +32423,7 @@ function installAnalyzerCli(version, apiKey, apiUrl, log, env = process.env) {
     log.info(`Installing Analyzer CLI (${version}) for ${platform}`);
     const archive = cliArchiveName(platform);
     const url = cliDownloadUrl(apiUrl, version, platform);
-    // The release workflow writes `analyzer-<target>.sha256`; the GitLab template and the Jenkinsfile also take
-    // `<archive>.sha256`, so the action reads both, in that order.
+    // Releases publish `analyzer-<target>.sha256`; `<archive>.sha256` is the fallback.
     const checksumUrls = [cliChecksumUrl(apiUrl, version, platform), `${url}.sha256`];
     // A directory of its own, so a concurrent job on the same runner cannot swap the archive between the check and tar.
     const installDir = external_fs_namespaceObject.mkdtempSync(external_path_namespaceObject.join(env.RUNNER_TEMP || external_os_namespaceObject.tmpdir(), 'analyzer-cli-'));
@@ -33090,7 +33089,7 @@ function renderSummary(report, object, context = {}) {
     return lines.join('\n') + '\n';
 }
 /**
- * The comparison's line (ADR D-083, AC4): `New critical/high: N against base scan …`, naming the severities at
+ * The comparison's line: `New critical/high: N against base scan …`, naming the severities at
  * `fail-on-new` or above, and the new, fixed and remaining totals the CLI sent.
  */
 function renderComparisonLine(c) {
@@ -33139,15 +33138,14 @@ function renderErrorSummary(message, link, object) {
 ;// CONCATENATED MODULE: ./src/issue.ts
 /**
  * The gate's issue (`issue-on-fail`): opened when the gate fails, commented on while it stays open, and commented
- * on and closed when the gate passes, so each object has at most one open issue. The same rules as
- * `gate_issue_github` of the GitLab template and the Jenkinsfile (ombrello, `clients/analyzer-cli/ci/`).
+ * on and closed when the gate passes, so each object has at most one open issue.
  */
 
 /** GitHub takes at most 65536 characters in an issue: the report is cut to this many bytes, as the shell does. */
 const MAX_ISSUE_REPORT_BYTES = 60_000;
 /**
- * The hidden first line of the issue of an object. A valid object key or id is written as it is, as the GitLab
- * template and the Jenkinsfile write it; anything else is percent-encoded, a hyphen before another hyphen too, so
+ * The hidden first line of the issue of an object. A valid object key or id is written as it is;
+ * anything else is percent-encoded, a hyphen before another hyphen too, so
  * it cannot end the HTML comment.
  */
 function issueMarker(key) {
@@ -33297,8 +33295,7 @@ async function fileIssue(api, { key, verdict, label, repository, body, log }) {
 ;// CONCATENATED MODULE: ./src/reports.ts
 /**
  * The gate's reports in the repository (`commit-reports`): the files of a decision committed to a branch of
- * their own under `<object-key>/<label>/`, or `<object-key>/tags/<label>/` for a tag. The same rules as `gate_reports_push` of the GitLab template and the
- * Jenkinsfile (ombrello, `clients/analyzer-cli/ci/`).
+ * their own under `<object-key>/<label>/`, or `<object-key>/tags/<label>/` for a tag.
  */
 
 
@@ -33459,8 +33456,7 @@ async function pushReports({ url, token, branch, dir, files, subject, body, temp
 /**
  * What the gate does with its decision in the repository, each off by default: the issue (`issue-on-fail`) and
  * the reports commit (`commit-reports`). Only a decision (the CLI's exit 0 or 1) files anything, and each step that fails only warns: nothing here changes
- * the gate's result or the step's. The same rules as the GitLab template and the Jenkinsfile (ombrello,
- * `clients/analyzer-cli/ci/`), so the docs describe all three alike.
+ * the gate's result or the step's.
  */
 
 
@@ -33485,7 +33481,7 @@ function defaultMarkdownPath(inputs, outputs, tempDir) {
 }
 /**
  * Whether `url` may carry the token: https, or plain http with `EXEIN_GATE_ALLOW_HTTP=1` in the step's
- * environment, as the GitLab template and the Jenkinsfile allow.
+ * environment.
  */
 function tokenMayGo(url, env) {
     return /^https:\/\//i.test(url) || (/^http:\/\//i.test(url) && env.EXEIN_GATE_ALLOW_HTTP === '1');
@@ -33581,7 +33577,7 @@ function readReport(report, markdown, log) {
     }
 }
 /**
- * The files of the decision, as the GitLab template keeps them in its out-dir: `scan.json` (the scan's id, object
+ * The files of the decision: `scan.json` (the scan's id, object
  * id and link), the SBOM, the VEX, the PDF report, the JUnit and the Markdown report, each that exists.
  */
 function reportFiles(report, markdown, junit) {

@@ -1,8 +1,7 @@
 /**
  * What the gate does with its decision in the repository, each off by default: the issue (`issue-on-fail`) and
  * the reports commit (`commit-reports`). Only a decision (the CLI's exit 0 or 1) files anything, and each step that fails only warns: nothing here changes
- * the gate's result or the step's. The same rules as the GitLab template and the Jenkinsfile (ombrello,
- * `clients/analyzer-cli/ci/`), so the docs describe all three alike.
+ * the gate's result or the step's.
  */
 
 import * as fs from 'fs';
@@ -37,7 +36,7 @@ export function defaultMarkdownPath(
 
 /**
  * Whether `url` may carry the token: https, or plain http with `EXEIN_GATE_ALLOW_HTTP=1` in the step's
- * environment, as the GitLab template and the Jenkinsfile allow.
+ * environment.
  */
 export function tokenMayGo(url: string, env: NodeJS.ProcessEnv): boolean {
   return /^https:\/\//i.test(url) || (/^http:\/\//i.test(url) && env.EXEIN_GATE_ALLOW_HTTP === '1');
@@ -175,7 +174,7 @@ function readReport(report: GateReport, markdown: string | undefined, log: Logge
 }
 
 /**
- * The files of the decision, as the GitLab template keeps them in its out-dir: `scan.json` (the scan's id, object
+ * The files of the decision: `scan.json` (the scan's id, object
  * id and link), the SBOM, the VEX, the PDF report, the JUnit and the Markdown report, each that exists.
  */
 export function reportFiles(report: GateReport, markdown?: string, junit?: string): ReportFile[] {

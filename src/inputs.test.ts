@@ -672,7 +672,7 @@ describe('parsePrComment', () => {
 });
 
 describe('parseGateOutputs', () => {
-  it('is all off by default, with the label and branch of the GitLab template and the Jenkinsfile', () => {
+  it('is all off by default, with the exein-gate label and exein-reports branch', () => {
     assert.deepEqual(parseGateOutputs(inputs({})), {
       issueOnFail: false,
       issueLabel: 'exein-gate',

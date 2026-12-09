@@ -539,7 +539,7 @@ export function renderSummary(report: GateReport, object?: string, context: Summ
 }
 
 /**
- * The comparison's line (ADR D-083, AC4): `New critical/high: N against base scan …`, naming the severities at
+ * The comparison's line: `New critical/high: N against base scan …`, naming the severities at
  * `fail-on-new` or above, and the new, fixed and remaining totals the CLI sent.
  */
 export function renderComparisonLine(c: ComparisonCounts): string {

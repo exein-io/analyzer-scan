@@ -219,7 +219,7 @@ async function gate(
 const writes = (gh: FakeGitHub) => gh.requests.filter((r) => !r.startsWith('GET'));
 
 describe('issueMarker and issueTitle', () => {
-  it('match the GitLab template and the Jenkinsfile', () => {
+  it('use the exein-analyzer-gate marker and title', () => {
     assert.equal(issueMarker('gateway-firmware'), '<!-- exein-analyzer-gate:gateway-firmware -->');
     assert.equal(issueTitle('gateway-firmware'), 'Exein Analyzer gate failed: gateway-firmware');
   });

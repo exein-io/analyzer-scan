@@ -1,7 +1,6 @@
 /**
  * The gate's reports in the repository (`commit-reports`): the files of a decision committed to a branch of
- * their own under `<object-key>/<label>/`, or `<object-key>/tags/<label>/` for a tag. The same rules as `gate_reports_push` of the GitLab template and the
- * Jenkinsfile (ombrello, `clients/analyzer-cli/ci/`).
+ * their own under `<object-key>/<label>/`, or `<object-key>/tags/<label>/` for a tag.
  */
 
 import { spawn } from 'child_process';
