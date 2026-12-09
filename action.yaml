@@ -120,7 +120,7 @@ inputs:
 
   # Reports committed to a branch
   commit-reports:
-    description: "Gate: on a decision (CLI exit 0 or 1), commit the gate's reports (report.md, the JUnit report when junit is set, scan.json, the SBOM, the VEX and the PDF report) to reports-branch under <object-key>/tags/<label>/ for a run on a tag (gateway-firmware/tags/v2.4.0/), else under <object-key>/<label>/ (gateway-firmware/main/), with [skip ci]. Tags get their own directory so a branch named like a tag cannot overwrite a release's evidence. A rerun with the same files commits nothing. Also on a pull request run, under <object-key>/<pr-branch>/. Only in a private repository unless public-reports is true. Needs the contents: write permission; a push that fails only warns"
+    description: "Gate: on a decision (CLI exit 0 or 1), commit the gate's reports (report.md, the JUnit report when junit is set, scan.json, the SBOM, the VEX and the PDF report) to reports-branch under <object-key>/tags/<label>/ for a run on a tag (gateway-firmware/tags/v2.4.0/), else under <object-key>/<label>/ (gateway-firmware/main/), with [skip ci]. <label> is the label input, else the tag or branch name (the head branch on a pull request), else the commit. Tags get their own directory so a branch named like a tag cannot overwrite a release's evidence. A rerun with the same files commits nothing. Also on a pull request run. Only in a private repository unless public-reports is true. Needs the contents: write permission; a push that fails only warns"
     required: false
     default: 'false'
   reports-branch:
