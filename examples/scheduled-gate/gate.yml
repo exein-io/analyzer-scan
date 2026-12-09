@@ -1,0 +1,82 @@
+# Gates the oldest draft release once its scan has finished, and publishes it when the gate passes.
+name: Gate draft releases
+
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: analyzer-gate
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # The oldest draft not gated yet. Releases go out in build order, so later drafts wait for it.
+      - name: Find the next draft
+        id: draft
+        run: |
+          drafts=$(gh release list --json tagName,isDraft,createdAt \
+            --jq '[.[] | select(.isDraft)] | sort_by(.createdAt) | .[].tagName')
+          for tag in $drafts; do
+            notes=$(gh release view "$tag" --json body --jq .body)
+            scan=$(sed -n 's/^Analyzer scan: //p' <<<"$notes")
+            if [ -z "$scan" ] || grep -q '^Analyzer gate: failed' <<<"$notes"; then continue; fi
+            { echo "tag=$tag"; echo "scan-id=$scan"; } >>"$GITHUB_OUTPUT"
+            break
+          done
+
+      # Reads the scan's status, and does not wait for it.
+      - uses: exein-io/analyzer-scan@v3
+        id: status
+        if: steps.draft.outputs.scan-id != ''
+        with:
+          api-key: ${{ secrets.ANALYZER_API_KEY }}
+          gate: status
+          scan-id: ${{ steps.draft.outputs.scan-id }}
+
+      # Until the scan has finished, later runs check it again.
+      - uses: exein-io/analyzer-scan@v3
+        id: gate
+        if: steps.status.outputs.finished == 'true'
+        with:
+          api-key: ${{ secrets.ANALYZER_API_KEY }}
+          gate: 'true'
+          scan-id: ${{ steps.draft.outputs.scan-id }}
+          fail-on: high
+          timeout: 30m
+
+      - name: Attach the SBOM, VEX and report
+        if: always() && steps.gate.outputs.scan-id != ''
+        env:
+          TAG: ${{ steps.draft.outputs.tag }}
+          SBOM: ${{ steps.gate.outputs.sbom-path }}
+          VEX: ${{ steps.gate.outputs.vex-path }}
+          REPORT: ${{ steps.gate.outputs.report-path }}
+        run: |
+          for file in "$SBOM" "$VEX" "$REPORT"; do
+            if [ -n "$file" ]; then gh release upload "$TAG" "$file" --clobber; fi
+          done
+
+      - name: Publish the release
+        if: steps.gate.outcome == 'success'
+        env:
+          TAG: ${{ steps.draft.outputs.tag }}
+        run: gh release edit "$TAG" --draft=false
+
+      # Later runs skip this draft. To gate it again, drop the line from its notes.
+      # A gate with no result, such as an outage or the timeout, sets no scan-status, so the next run tries again.
+      - name: Mark the draft as failed
+        if: failure() && steps.gate.outcome == 'failure' && steps.gate.outputs.scan-status != ''
+        env:
+          TAG: ${{ steps.draft.outputs.tag }}
+        run: |
+          notes=$(gh release view "$TAG" --json body --jq .body)
+          gh release edit "$TAG" --notes "$notes"$'\n'"Analyzer gate: failed"

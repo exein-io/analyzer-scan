@@ -1,0 +1,33 @@
+# Uploads the image and drafts the release with its scan id. gate.yml gates and publishes it.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: ./build.sh # writes build/firmware.tar.gz
+
+      - uses: exein-io/analyzer-scan@v3
+        id: upload
+        with:
+          api-key: ${{ secrets.ANALYZER_API_KEY }}
+          object-key: gateway-firmware
+          scan-type: linux
+          file-path: build/firmware.tar.gz
+
+      - name: Draft the release, with its scan id
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCAN_ID: ${{ steps.upload.outputs.scan-id }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --notes "Analyzer scan: $SCAN_ID" build/firmware.tar.gz

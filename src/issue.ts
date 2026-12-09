@@ -1,7 +1,6 @@
 /**
  * The gate's issue (`issue-on-fail`): opened when the gate fails, commented on while it stays open, and commented
- * on and closed when the gate passes, so each object has at most one open issue. The same rules as
- * `gate_issue_github` of the GitLab template and the Jenkinsfile (ombrello, `clients/analyzer-cli/ci/`).
+ * on and closed when the gate passes, so each object has at most one open issue.
  */
 
 import { GitHubApiError, githubRequest } from './comment.js';
@@ -11,8 +10,8 @@ import type { Logger } from './gate.js';
 export const MAX_ISSUE_REPORT_BYTES = 60_000;
 
 /**
- * The hidden first line of the issue of an object. A valid object key or id is written as it is, as the GitLab
- * template and the Jenkinsfile write it; anything else is percent-encoded, a hyphen before another hyphen too, so
+ * The hidden first line of the issue of an object. A valid object key or id is written as it is;
+ * anything else is percent-encoded, a hyphen before another hyphen too, so
  * it cannot end the HTML comment.
  */
 export function issueMarker(key: string): string {

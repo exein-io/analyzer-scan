@@ -17,7 +17,7 @@ export const FAIL_ON_VALUES = [...FAIL_ON_SEVERITIES, 'fix-now', 'none'] as cons
 export type FailOn = (typeof FAIL_ON_VALUES)[number];
 
 /**
- * What `fail-on` gates on when neither the input nor a config file sets it: the fix-now CVEs (RFC D6, ADR D-083).
+ * What `fail-on` gates on when neither the input nor a config file sets it: the fix-now CVEs.
  * The action passes it to the CLI itself, since the bare CLI defaults to `critical`. v2 gated on `critical`, which
  * still works when set.
  */
@@ -117,7 +117,7 @@ export type GateTarget = Upload | { scanId: string } | LatestOfObject;
 
 /**
  * `fail-on-new` with `base-scan`: compare the scan with a base scan, and fail on new CVEs at a severity or
- * above (RFC D6, ADR D-083). Needs CLI v1.2.0 or later.
+ * above. Needs CLI v1.2.0 or later.
  */
 export interface Comparison {
   failOnNew: Severity;
@@ -422,7 +422,7 @@ export function parsePrComment(getInput: GetInput): boolean {
   return parseBoolean(getInput, 'pr-comment', true);
 }
 
-/** The label of the gate's issue when `issue-label` is empty, as in the GitLab template and the Jenkinsfile. */
+/** The label of the gate's issue when `issue-label` is empty. */
 export const DEFAULT_ISSUE_LABEL = 'exein-gate';
 
 /** The branch `commit-reports` pushes to when `reports-branch` is empty. */

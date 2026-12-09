@@ -23,6 +23,11 @@ jobs:
 
       - run: yarn install --immutable
 
+      # GitHub refuses an action whose action.yaml does not parse, and nothing
+      # else here reads the file. yq is on the ubuntu-latest image.
+      - name: action.yaml parses
+        run: yq -e '.inputs and .outputs and .runs' action.yaml > /dev/null
+
       - name: Lint
         run: yarn lint
 

@@ -31792,7 +31792,7 @@ const FAIL_ON_SEVERITIES = ['critical', 'high', 'medium', 'low'];
  */
 const FAIL_ON_VALUES = [...FAIL_ON_SEVERITIES, 'fix-now', 'none'];
 /**
- * What `fail-on` gates on when neither the input nor a config file sets it: the fix-now CVEs (RFC D6, ADR D-083).
+ * What `fail-on` gates on when neither the input nor a config file sets it: the fix-now CVEs.
  * The action passes it to the CLI itself, since the bare CLI defaults to `critical`. v2 gated on `critical`, which
  * still works when set.
  */
@@ -32053,7 +32053,7 @@ function parseBoolean(getInput, name, fallback) {
 function parsePrComment(getInput) {
     return parseBoolean(getInput, 'pr-comment', true);
 }
-/** The label of the gate's issue when `issue-label` is empty, as in the GitLab template and the Jenkinsfile. */
+/** The label of the gate's issue when `issue-label` is empty. */
 const DEFAULT_ISSUE_LABEL = 'exein-gate';
 /** The branch `commit-reports` pushes to when `reports-branch` is empty. */
 const DEFAULT_REPORTS_BRANCH = 'exein-reports';
@@ -32335,6 +32335,7 @@ async function scanGate(cli, env, args) {
 
 
 
+
 function detectPlatform() {
     let osPart;
     switch (external_os_namespaceObject.platform()) {
@@ -32361,31 +32362,122 @@ function detectPlatform() {
     return `${archPart}-${osPart}`;
 }
 /** The platform serves the CLI under the API root, `/api`, also when `api-url` is the `/api/v2` form. */
-function cliDownloadUrl(apiUrl, version, platform) {
+function releaseUrl(apiUrl, version) {
     const root = apiUrl.replace(/\/+$/, '').replace(/\/api\/v2$/, '/api');
-    return `${root}/releases/analyzer-cli/${encodeURIComponent(version)}/analyzer-${platform}.tar.gz`;
+    return `${root}/releases/analyzer-cli/${encodeURIComponent(version)}`;
 }
-function installAnalyzerCli(version, apiKey, apiUrl, info) {
+/** The name of the CLI's archive for `platform`, as the release publishes it. */
+function cliArchiveName(platform) {
+    return `analyzer-${platform}.tar.gz`;
+}
+function cliDownloadUrl(apiUrl, version, platform) {
+    return `${releaseUrl(apiUrl, version)}/${cliArchiveName(platform)}`;
+}
+/** The archive's checksum, which the release publishes next to it as `analyzer-<target>.sha256`. */
+function cliChecksumUrl(apiUrl, version, platform) {
+    return `${releaseUrl(apiUrl, version)}/analyzer-${platform}.sha256`;
+}
+/**
+ * The sha256 that a checksum file gives `archive`: from its line (`<sha256>  <archive>`, or `*<archive>` in
+ * binary mode), or from a file of the hash alone.
+ */
+function expectedSha256(checksumFile, archive) {
+    for (const line of checksumFile.split('\n')) {
+        const fields = line.trim().split(/\s+/).filter(Boolean);
+        const names = (fields.length === 2 && (fields[1] === archive || fields[1] === `*${archive}`)) || fields.length === 1;
+        if (names && /^[0-9a-f]{64}$/i.test(fields[0])) {
+            return fields[0].toLowerCase();
+        }
+    }
+    return undefined;
+}
+/** The step's `env` asks to run a CLI release that has no checksum. */
+const ALLOW_UNVERIFIED_ENV = 'ANALYZER_CLI_ALLOW_UNVERIFIED';
+/**
+ * Checks the downloaded archive against its checksum file, before anything extracts it, and throws on a mismatch.
+ * `checksumFile` undefined: the checksum could not be downloaded, which fails too, unless `allowUnverified`.
+ */
+function verifyCliArchive({ archivePath, archive, checksumFile, checksumUrl, allowUnverified, log, }) {
+    if (checksumFile === undefined) {
+        if (allowUnverified) {
+            log.warning(`Could not download the checksum of ${archive} (${checksumUrl}): running the Analyzer CLI unchecked, as ${ALLOW_UNVERIFIED_ENV}=1 asks.`);
+            return;
+        }
+        throw new Error(`Could not download the checksum of ${archive} (${checksumUrl}), so the Analyzer CLI cannot be checked and does not run. ` +
+            'If the platform was down, rerun the job. ' +
+            `A release published before checksums, such as v1.1.0, has none: to run it unchecked, set ${ALLOW_UNVERIFIED_ENV}: '1' in the step's env.`);
+    }
+    const expected = expectedSha256(checksumFile, archive);
+    if (!expected) {
+        throw new Error(`The checksum file ${checksumUrl} names no sha256 for ${archive}, so the Analyzer CLI cannot be checked.`);
+    }
+    const actual = (0,external_crypto_namespaceObject.createHash)('sha256').update(external_fs_namespaceObject.readFileSync(archivePath)).digest('hex');
+    if (actual !== expected) {
+        throw new Error(`The sha256 of the downloaded ${archive} is ${actual}, not ${expected} as ${checksumUrl} says: ` +
+            'the Analyzer CLI was not extracted or run.');
+    }
+    log.info(`Checked ${archive} against its sha256`);
+}
+function installAnalyzerCli(version, apiKey, apiUrl, log, env = process.env) {
     const platform = detectPlatform();
-    info(`Installing Analyzer CLI (${version}) for ${platform}`);
+    log.info(`Installing Analyzer CLI (${version}) for ${platform}`);
+    const archive = cliArchiveName(platform);
     const url = cliDownloadUrl(apiUrl, version, platform);
-    const installDir = external_path_namespaceObject.join(external_os_namespaceObject.tmpdir(), 'analyzer-cli');
-    external_fs_namespaceObject.mkdirSync(installDir, { recursive: true });
+    // Releases publish `analyzer-<target>.sha256`; `<archive>.sha256` is the fallback.
+    const checksumUrls = [cliChecksumUrl(apiUrl, version, platform), `${url}.sha256`];
+    // A directory of its own, so a concurrent job on the same runner cannot swap the archive between the check and tar.
+    const installDir = external_fs_namespaceObject.mkdtempSync(external_path_namespaceObject.join(env.RUNNER_TEMP || external_os_namespaceObject.tmpdir(), 'analyzer-cli-'));
     const archivePath = external_path_namespaceObject.join(installDir, 'analyzer.tar.gz');
+    // The header goes in on stdin (-H @-), so the key stays out of the process list.
+    const auth = `Authorization: Bearer ${apiKey}\n`;
     try {
-        // The header goes in on stdin (-H @-), so the key stays out of the process list.
         (0,external_child_process_namespaceObject.execFileSync)('curl', ['-fsSL', '-H', '@-', '-o', archivePath, url], {
-            input: `Authorization: Bearer ${apiKey}\n`,
+            input: auth,
             stdio: ['pipe', 'inherit', 'inherit'],
         });
-        (0,external_child_process_namespaceObject.execFileSync)('tar', ['xzf', archivePath, '-C', installDir], { stdio: 'inherit' });
     }
     catch {
         throw new Error(`Failed to download Analyzer CLI ${version} for ${platform} from the platform`);
     }
+    let checksumFile;
+    let checksumUrl = checksumUrls[0];
+    for (const candidate of checksumUrls) {
+        try {
+            checksumFile = (0,external_child_process_namespaceObject.execFileSync)('curl', ['-fsSL', '-H', '@-', candidate], {
+                input: auth,
+                encoding: 'utf8',
+                stdio: ['pipe', 'pipe', 'inherit'],
+            });
+            checksumUrl = candidate;
+            break;
+        }
+        catch {
+            checksumFile = undefined;
+        }
+    }
+    // The archive goes once it is extracted, or refused, so runs on a runner without RUNNER_TEMP leave no archives.
+    try {
+        verifyCliArchive({
+            archivePath,
+            archive,
+            checksumFile,
+            checksumUrl,
+            allowUnverified: env[ALLOW_UNVERIFIED_ENV] === '1',
+            log,
+        });
+        try {
+            (0,external_child_process_namespaceObject.execFileSync)('tar', ['xzf', archivePath, '-C', installDir], { stdio: 'inherit' });
+        }
+        catch {
+            throw new Error(`Failed to extract Analyzer CLI ${version} for ${platform}`);
+        }
+    }
+    finally {
+        external_fs_namespaceObject.rmSync(archivePath, { force: true });
+    }
     const analyzerPath = external_path_namespaceObject.join(installDir, 'analyzer');
     external_fs_namespaceObject.chmodSync(analyzerPath, 0o755);
-    info(`Analyzer CLI installed at ${analyzerPath}`);
+    log.info(`Analyzer CLI installed at ${analyzerPath}`);
     return analyzerPath;
 }
 
@@ -32997,7 +33089,7 @@ function renderSummary(report, object, context = {}) {
     return lines.join('\n') + '\n';
 }
 /**
- * The comparison's line (ADR D-083, AC4): `New critical/high: N against base scan …`, naming the severities at
+ * The comparison's line: `New critical/high: N against base scan …`, naming the severities at
  * `fail-on-new` or above, and the new, fixed and remaining totals the CLI sent.
  */
 function renderComparisonLine(c) {
@@ -33046,15 +33138,14 @@ function renderErrorSummary(message, link, object) {
 ;// CONCATENATED MODULE: ./src/issue.ts
 /**
  * The gate's issue (`issue-on-fail`): opened when the gate fails, commented on while it stays open, and commented
- * on and closed when the gate passes, so each object has at most one open issue. The same rules as
- * `gate_issue_github` of the GitLab template and the Jenkinsfile (ombrello, `clients/analyzer-cli/ci/`).
+ * on and closed when the gate passes, so each object has at most one open issue.
  */
 
 /** GitHub takes at most 65536 characters in an issue: the report is cut to this many bytes, as the shell does. */
 const MAX_ISSUE_REPORT_BYTES = 60_000;
 /**
- * The hidden first line of the issue of an object. A valid object key or id is written as it is, as the GitLab
- * template and the Jenkinsfile write it; anything else is percent-encoded, a hyphen before another hyphen too, so
+ * The hidden first line of the issue of an object. A valid object key or id is written as it is;
+ * anything else is percent-encoded, a hyphen before another hyphen too, so
  * it cannot end the HTML comment.
  */
 function issueMarker(key) {
@@ -33204,8 +33295,7 @@ async function fileIssue(api, { key, verdict, label, repository, body, log }) {
 ;// CONCATENATED MODULE: ./src/reports.ts
 /**
  * The gate's reports in the repository (`commit-reports`): the files of a decision committed to a branch of
- * their own under `<object-key>/<label>/`, or `<object-key>/tags/<label>/` for a tag. The same rules as `gate_reports_push` of the GitLab template and the
- * Jenkinsfile (ombrello, `clients/analyzer-cli/ci/`).
+ * their own under `<object-key>/<label>/`, or `<object-key>/tags/<label>/` for a tag.
  */
 
 
@@ -33366,8 +33456,7 @@ async function pushReports({ url, token, branch, dir, files, subject, body, temp
 /**
  * What the gate does with its decision in the repository, each off by default: the issue (`issue-on-fail`) and
  * the reports commit (`commit-reports`). Only a decision (the CLI's exit 0 or 1) files anything, and each step that fails only warns: nothing here changes
- * the gate's result or the step's. The same rules as the GitLab template and the Jenkinsfile (ombrello,
- * `clients/analyzer-cli/ci/`), so the docs describe all three alike.
+ * the gate's result or the step's.
  */
 
 
@@ -33392,7 +33481,7 @@ function defaultMarkdownPath(inputs, outputs, tempDir) {
 }
 /**
  * Whether `url` may carry the token: https, or plain http with `EXEIN_GATE_ALLOW_HTTP=1` in the step's
- * environment, as the GitLab template and the Jenkinsfile allow.
+ * environment.
  */
 function tokenMayGo(url, env) {
     return /^https:\/\//i.test(url) || (/^http:\/\//i.test(url) && env.EXEIN_GATE_ALLOW_HTTP === '1');
@@ -33488,7 +33577,7 @@ function readReport(report, markdown, log) {
     }
 }
 /**
- * The files of the decision, as the GitLab template keeps them in its out-dir: `scan.json` (the scan's id, object
+ * The files of the decision: `scan.json` (the scan's id, object
  * id and link), the SBOM, the VEX, the PDF report, the JUnit and the Markdown report, each that exists.
  */
 function reportFiles(report, markdown, junit) {
@@ -33541,7 +33630,19 @@ function gateOutputs(ctx) {
             return;
         }
         if (!tagRun(env) && env.GITHUB_REF_PROTECTED !== 'true') {
-            log.info(`${env.GITHUB_REF_NAME || 'The ref'} is not a protected branch or a tag: no issue, so a feature branch cannot close the issue a release branch still fails.`);
+            // A failure warns, else a first push to a feature branch looks like issue-on-fail is broken. A pass,
+            // which would only close an issue, stays an info line, so a passing feature branch is not noisy.
+            const ref = env.GITHUB_REF_NAME || 'this ref';
+            const message = `issue-on-fail: ${ref} is not a protected branch or a tag, so the gate files no issue: ` +
+                'a feature branch must not close the issue a release branch still fails. ' +
+                `To file issues from ${ref}, protect it with a branch protection rule or a ruleset; ` +
+                'else turn issue-on-fail on only in the workflows that gate protected branches and tags.';
+            if (report.passed) {
+                log.info(message);
+            }
+            else {
+                log.warning(message);
+            }
             return;
         }
         if (!token) {
@@ -33711,7 +33812,7 @@ async function main() {
                 tempDir,
             });
         }
-        const analyzerPath = installAnalyzerCli(inputs.cliVersion, inputs.apiKey, inputs.apiUrl, info);
+        const analyzerPath = installAnalyzerCli(inputs.cliVersion, inputs.apiKey, inputs.apiUrl, core_namespaceObject);
         const deps = {
             cli: spawnCli(analyzerPath, info),
             log: core_namespaceObject,
