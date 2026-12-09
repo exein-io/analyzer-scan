@@ -202,8 +202,10 @@ With `issue-on-fail: 'true'`, a failed gate opens an issue labelled `issue-label
 
 With `commit-reports: 'true'`, a gate that reaches a decision commits `report.md`, `scan.json`, the SBOM, VEX, PDF and JUnit report to `reports-branch` (default `exein-reports`):
 
-- `<object-key>/tags/<tag>/` for a run on a tag
-- `<object-key>/<branch>/` for any other run, including pull requests
+- `<object-key>/tags/<label>/` for a run on a tag
+- `<object-key>/<label>/` for any other run, including pull requests
+
+`<label>` is the `label` input, else the tag or branch name (the head branch on a pull request), else the commit.
 
 The job needs `contents: write`. Public repositories get no push unless `public-reports: 'true'`. To keep pull requests out, use `commit-reports: ${{ github.event_name != 'pull_request' }}`.
 
