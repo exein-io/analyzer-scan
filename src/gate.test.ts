@@ -485,6 +485,9 @@ describe('gate: true', () => {
 
     it('names the blocking CVEs in the build log, the summary and the comment', async () => {
       const r = await failing(false);
+      for (const md of [r.summaries[0], r.comments[0].body]) {
+        assert.ok(md.includes(`**Why the gate failed**\n\n- ${failure}\n\n### Blocking CVEs`), md);
+      }
       for (const text of [r.infos.join('\n'), r.summaries[0], r.comments[0].body]) {
         assert.ok(text.includes('### Blocking CVEs at fail-on fix-now'), text);
         assert.ok(text.includes('| CVE-2021-3711 | critical |'), text);

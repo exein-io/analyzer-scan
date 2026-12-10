@@ -522,7 +522,7 @@ export function renderSummary(report: GateReport, object?: string, context: Summ
     lines.push(`No CVEs at fail-on \`${failOn}\` or above are reachable or unresolved.`, '');
   }
   if (report.failures.length > 0) {
-    lines.push(...report.failures.map((f) => `- ${f}`), '');
+    lines.push('**Why the gate failed**', '', ...report.failures.map((f) => `- ${f}`), '');
   }
   if (context.blocked) {
     lines.push(context.blocked, '');
