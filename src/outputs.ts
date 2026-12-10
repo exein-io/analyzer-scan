@@ -272,7 +272,7 @@ export function gateOutputs(ctx: GateOutputsContext): Deps['gateOutputs'] {
       );
       return;
     }
-    const body = issueBody(key, readReport(report, ctx.markdown, log), runUrl(env));
+    const body = issueBody(key, readReport(report, ctx.markdown, log), runUrl(env), report.url);
     const api =
       ctx.issueApi ?? restIssueApi({ apiUrl, repository, token, ...(ctx.fetch ? { fetch: ctx.fetch } : {}) });
     await fileIssue(api, {

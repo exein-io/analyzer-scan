@@ -32679,7 +32679,116 @@ function prCommenter({ enabled, payload, env, getInput, log, setSecret, fetch, }
     };
 }
 
+;// CONCATENATED MODULE: ./src/fit.ts
+/**
+ * Fitting Markdown into GitHub's limits: a comment or an issue takes at most 65,536 characters, a step summary
+ * 1 MiB. Budgets count UTF-8 bytes, never fewer than the characters GitHub counts, so a body within its budget
+ * in bytes is within the limit in characters too.
+ */
+/** The size of `s` in UTF-8 bytes. */
+function byteLength(s) {
+    return Buffer.byteLength(s, 'utf8');
+}
+/** `s` cut to at most `maxBytes` UTF-8 bytes, never inside a character. */
+function cutToBytes(s, maxBytes) {
+    if (byteLength(s) <= maxBytes) {
+        return s;
+    }
+    // A character cut in two decodes as U+FFFD at the end, which is dropped.
+    return Buffer.from(s, 'utf8').subarray(0, Math.max(0, maxBytes)).toString('utf8').replace(/�$/, '');
+}
+/** The headings of the sections whose tables list CVEs, as the CLI's report.md names them, at `##` or `###`. */
+const LIST_SECTION = /^#{2,3} (Blocking CVEs|New CVE findings|Ignored by)/;
+/** The CLI's own line under a table it cut at its 100 rows: `The first 100 of 2000 … are listed…`. */
+const CLI_FIRST_OF = /^The first \d+ of (\d+) /;
+/**
+ * The tables of the CVE lists in `markdown` (the sections `Blocking CVEs…`, `New CVE findings…` and
+ * `Ignored by…`), each cut to its first `maxRows` rows. Under a table that lost rows, or that the CLI had
+ * already cut, `more(hidden)` says how many are left out: the CLI's `The first X of Y` line gives the total,
+ * and is replaced. Every other part of `markdown` stays as it is.
+ */
+function capTables(markdown, maxRows, more) {
+    return markdown
+        .split(/\n(?=#{2,3} )/)
+        .map((section) => (LIST_SECTION.test(section) ? capSection(section, maxRows, more) : section))
+        .join('\n');
+}
+/** The number of rows of the longest table in `markdown`: as many as `capTables` can keep. */
+function longestTable(markdown) {
+    let longest = 0;
+    let rows = -2;
+    for (const line of markdown.split('\n')) {
+        rows = line.startsWith('|') ? rows + 1 : -2;
+        longest = Math.max(longest, rows);
+    }
+    return longest;
+}
+function capSection(section, maxRows, more) {
+    const lines = section.split('\n');
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+        const isTable = lines[i].startsWith('|') && /^\|(\s*:?-+:?\s*\|)+\s*$/.test(lines[i + 1] ?? '');
+        if (!isTable) {
+            out.push(lines[i]);
+            i++;
+            continue;
+        }
+        out.push(lines[i], lines[i + 1]);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].startsWith('|')) {
+            rows.push(lines[i]);
+            i++;
+        }
+        // The CLI's own count, after one blank line, of a list it cut.
+        let total = rows.length;
+        const cliTotal = lines[i] === '' ? CLI_FIRST_OF.exec(lines[i + 1] ?? '') : null;
+        if (cliTotal) {
+            total = Math.max(total, Number(cliTotal[1]));
+            i += 2;
+        }
+        const shown = rows.slice(0, Math.max(0, maxRows));
+        if (shown.length > 0) {
+            out.push(...shown);
+        }
+        else {
+            // No rows: no table, as a header alone reads as an empty list.
+            out.splice(out.length - 2, 2);
+        }
+        if (total > shown.length) {
+            out.push(...(shown.length > 0 ? [''] : []), more(total - shown.length));
+        }
+    }
+    return out.join('\n');
+}
+/**
+ * `render(rows)` with the most rows, from `maxRows` down to 0, whose size is within `maxBytes`; undefined when
+ * not even `render(0)` fits. `render` must grow with `rows`.
+ */
+function fitRows(render, maxRows, maxBytes) {
+    const full = render(maxRows);
+    if (byteLength(full) <= maxBytes) {
+        return full;
+    }
+    let fits;
+    let [low, high] = [0, maxRows - 1];
+    while (low <= high) {
+        const mid = Math.floor((low + high) / 2);
+        const text = render(mid);
+        if (byteLength(text) <= maxBytes) {
+            fits = text;
+            low = mid + 1;
+        }
+        else {
+            high = mid - 1;
+        }
+    }
+    return fits;
+}
+
 ;// CONCATENATED MODULE: ./src/gate.ts
+
 
 
 
@@ -32902,7 +33011,7 @@ async function runGate(inputs, deps) {
         };
         await deps.writeSummary(renderSummary(report, undefined, context));
         key ??= report['object-id'];
-        await deps.prComment?.(key, renderSummary(report, key, context));
+        await deps.prComment?.(key, renderSummary(report, key, context, MAX_COMMENT_SUMMARY_BYTES));
         await deps.gateOutputs?.(key, report);
         return report;
     }
@@ -32992,6 +33101,15 @@ function reportFixNow(report) {
     return ((counts ? fixNowCount(counts) : undefined) ??
         (typeof topLevel === 'number' ? { total: topLevel } : undefined));
 }
+/** The most rows of each CVE table in the job summary and the comment; the scan lists every CVE. */
+const MAX_CVE_ROWS = 25;
+/** The job summary's budget in bytes: GitHub takes at most 1 MiB of a step's summary. */
+const MAX_SUMMARY_BYTES = 1_000_000;
+/**
+ * The comment's budget in bytes, below the 65,536 characters GitHub takes in a comment, with room for the
+ * comment's marker and footer. `commentBody` still cuts the whole comment to the limit.
+ */
+const MAX_COMMENT_SUMMARY_BYTES = 60_000;
 /**
  * The sections of the CLI's report.md that name the CVEs that failed the gate (`## Blocking CVEs…` and
  * `## New CVE findings…`, left out without `withNew`), each heading one level down to sit under the summary's own.
@@ -33040,28 +33158,36 @@ function cell(s) {
 function ignoredCount(ignored) {
     return new Set(ignored.map((e) => e.id)).size;
 }
-/** The ignored CVEs, folded: a table of each with its reason, expiry and components. */
-function renderIgnored(ignored, file) {
+/** The ignored CVEs, folded: a table of the first `rows` with their reason, expiry and components. */
+function renderIgnored(ignored, file, rows) {
     const count = ignoredCount(ignored);
+    const shown = ignored.slice(0, Math.max(0, rows));
+    const hidden = ignored.length - shown.length;
     return [
         '<details>',
         `<summary>${count} ${count === 1 ? 'CVE' : 'CVEs'} ignored by ${htmlText(file)}</summary>`,
         '',
-        '| CVE | Reason | Expires | Components | Rule |',
-        '|---|---|---|---|---|',
-        ...ignored.map((e) => 
+        ...(shown.length > 0 ? ['| CVE | Reason | Expires | Components | Rule |', '|---|---|---|---|---|'] : []),
+        ...shown.map((e) => 
         // <code>, not a code span: a code span shows a backslash escape as written, so `\\` would show doubled.
         `| <code>${cell(e.id)}</code> | ${cell(e.reason)} | ${cell(e.expires)} | ` +
             `${e.components.length > 0 ? cell(e.components.join(', ')) : 'all'} | ${cell(e.rule)} |`),
+        ...(hidden > 0
+            ? [...(shown.length > 0 ? [''] : []), `… and ${hidden} more: ${codeSpan(file)} lists them all.`]
+            : []),
         '',
         '</details>',
     ];
 }
 /**
- * The job summary: the decision and why, and a table of the counts per severity. With `object`, the comment
+ * The job summary: the decision and why, the fix-now line, the scan and a table of the counts per severity, then
+ * the CVEs that failed the gate and the ignored ones, each list cut to `MAX_CVE_ROWS`. With `object`, the comment
  * on the pull request, whose heading names the object, as a workflow may gate several.
+ *
+ * At most `maxBytes`: a summary over it lists fewer CVEs, down to none, so a long list never pushes out the
+ * decision. Only a decision that alone is over it is cut.
  */
-function renderSummary(report, object, context = {}) {
+function renderSummary(report, object, context = {}, maxBytes = MAX_SUMMARY_BYTES) {
     const failOn = report['fail-on'];
     const counts = report['cve-counts'];
     const ignored = readIgnored(report);
@@ -33084,9 +33210,6 @@ function renderSummary(report, object, context = {}) {
     }
     if (report.failures.length > 0) {
         lines.push('**Why the gate failed**', '', ...report.failures.map((f) => `- ${f}`), '');
-    }
-    if (context.blocked) {
-        lines.push(context.blocked, '');
     }
     const source = failOnSource(report, context);
     if (source) {
@@ -33150,11 +33273,24 @@ function renderSummary(report, object, context = {}) {
         const why = report.warnings.length > 0 ? report.warnings.join('; ') : 'The PDF report is missing';
         lines.push('', `${why}. The gate does not need it.`);
     }
-    if (ignored.length > 0) {
-        // Last, so a comment cut in a long list still has the counts, the fix-now line and the scan above it.
-        lines.push('', ...renderIgnored(ignored, configName(report)));
+    // The lists last, so a cut never takes the decision, the counts or the scan's link.
+    const more = (hidden) => `… and ${hidden} more: [the scan](${report.url}) lists every CVE.`;
+    const render = (rows) => {
+        const lists = [];
+        if (context.blocked) {
+            lists.push('', capTables(context.blocked, rows, more));
+        }
+        if (ignored.length > 0) {
+            lists.push('', ...renderIgnored(ignored, configName(report), rows));
+        }
+        return [...lines, ...lists].join('\n') + '\n';
+    };
+    const fits = fitRows(render, MAX_CVE_ROWS, maxBytes);
+    if (fits !== undefined) {
+        return fits;
     }
-    return lines.join('\n') + '\n';
+    const cut = '\n\n(cut to fit: the build log has the whole decision)\n';
+    return cutToBytes(render(0), maxBytes - byteLength(cut)) + cut;
 }
 /**
  * The comparison's line: `New critical/high: N against base scan …`, naming the severities at
@@ -33209,8 +33345,12 @@ function renderErrorSummary(message, link, object) {
  * on and closed when the gate passes, so each object has at most one open issue.
  */
 
-/** GitHub takes at most 65536 characters in an issue: the report is cut to this many bytes, as the shell does. */
-const MAX_ISSUE_REPORT_BYTES = 60_000;
+
+/**
+ * The issue's budget in bytes, below the 65,536 characters GitHub takes in an issue or its comment, measured on
+ * the whole body: marker, report and build line.
+ */
+const MAX_ISSUE_BODY_BYTES = 65_000;
 /**
  * The hidden first line of the issue of an object. A valid object key or id is written as it is;
  * anything else is percent-encoded, a hyphen before another hyphen too, so
@@ -33226,17 +33366,26 @@ function issueTitle(key) {
 /** The report's place in the issue when the gate wrote none. */
 const NO_REPORT = 'The gate wrote no report.md: see the build.';
 /**
- * The issue's body or comment: the marker, the report (cut to `MAX_ISSUE_REPORT_BYTES`), and the build's link.
+ * The issue's body or comment: the marker, the report, and the build's link, within `MAX_ISSUE_BODY_BYTES`.
+ * A report over it lists fewer CVEs in its tables, down to none, each with a line that says how many are left
+ * out and links `scanUrl`; only then is the report cut. The marker and the build's link always stay.
  * `report` undefined: the gate wrote no report.
  */
-function issueBody(key, report, build) {
-    let text = report ?? NO_REPORT;
-    if (Buffer.byteLength(text) > MAX_ISSUE_REPORT_BYTES) {
-        // A character cut in two decodes as U+FFFD, which is dropped.
-        const kept = Buffer.from(text).subarray(0, MAX_ISSUE_REPORT_BYTES).toString('utf8').replace(/�$/, '');
-        text = `${kept}\n\n(cut to fit an issue: report.md has the whole report)`;
+function issueBody(key, report, build, scanUrl) {
+    const frame = (text) => `${issueMarker(key)}\n\n${text.replace(/\n*$/, '\n')}\n---\nBuild: ${build}\n`;
+    const text = report ?? NO_REPORT;
+    const whole = frame(text);
+    if (byteLength(whole) <= MAX_ISSUE_BODY_BYTES) {
+        return whole;
     }
-    return `${issueMarker(key)}\n\n${text.replace(/\n*$/, '\n')}\n---\nBuild: ${build}\n`;
+    const more = (hidden) => `… and ${hidden} more, left out to fit an issue${scanUrl ? `: [the scan](${scanUrl}) lists every CVE` : ''}.`;
+    const fits = fitRows((rows) => frame(capTables(text, rows, more)), longestTable(text), MAX_ISSUE_BODY_BYTES);
+    if (fits !== undefined) {
+        return fits;
+    }
+    const cut = '\n\n(cut to fit an issue: report.md has the whole report)';
+    const room = MAX_ISSUE_BODY_BYTES - byteLength(frame(cut));
+    return frame(cutToBytes(capTables(text, 0, more), room) + cut);
 }
 /** The most pages of open issues read: 10 pages of 100. */
 const MAX_ISSUE_PAGES = 10;
@@ -33737,7 +33886,7 @@ function gateOutputs(ctx) {
             log.warning(`${repository} is public, and its issue would show the blocking CVEs to anyone (public-issues: true allows it): no issue.`);
             return;
         }
-        const body = issueBody(key, readReport(report, ctx.markdown, log), runUrl(env));
+        const body = issueBody(key, readReport(report, ctx.markdown, log), runUrl(env), report.url);
         const api = ctx.issueApi ?? restIssueApi({ apiUrl, repository, token, ...(ctx.fetch ? { fetch: ctx.fetch } : {}) });
         await fileIssue(api, {
             key,

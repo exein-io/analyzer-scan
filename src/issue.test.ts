@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { after, beforeEach, describe, it } from 'node:test';
 import type { GateReport } from './analyzer.js';
 import {
-  MAX_ISSUE_REPORT_BYTES,
+  MAX_ISSUE_BODY_BYTES,
   NO_REPORT,
   findIssue,
   issueBody,
@@ -241,9 +241,31 @@ describe('issueBody', () => {
     assert.ok(issueBody(KEY, undefined, 'b').includes(NO_REPORT));
   });
 
+  it('lists fewer CVEs to fit an issue, keeping the decision, the marker and the build', () => {
+    const head =
+      '# Exein Analyzer gate: failed\n\n| Result | **Failed** |\n|---|---|\n\n## Why the gate failed\n\n- 2000 CVEs are fix-now\n';
+    const rows = Array.from(
+      { length: 2000 },
+      (_, i) => `| CVE-2024-${i} | critical | reachable | yes | ${'libfoo, '.repeat(30)} |`,
+    );
+    const md = `${head}\n## Blocking CVEs at fail-on fix-now\n\n| CVE | Severity | Reachability | Fix now | Components |\n|---|---|---|---|---|\n${rows.join('\n')}\n\n## CVE counts\n\n| Severity | All |\n|---|---:|\n| Critical | 2000 |\n`;
+    const body = issueBody(KEY, md, 'https://run', 'https://scan');
+    assert.ok(Buffer.byteLength(body) <= MAX_ISSUE_BODY_BYTES);
+    assert.ok(body.startsWith(`${issueMarker(KEY)}\n\n${head}`));
+    assert.ok(body.endsWith('\n---\nBuild: https://run\n'));
+    assert.ok(body.includes('| Critical | 2000 |'), 'the counts after the list stay');
+    const shown = (body.match(/^\| CVE-2024-/gm) ?? []).length;
+    assert.ok(shown > 0 && shown < 2000);
+    assert.ok(
+      body.includes(
+        `… and ${2000 - shown} more, left out to fit an issue: [the scan](https://scan) lists every CVE.`,
+      ),
+    );
+  });
+
   it('cuts a long report to fit an issue, never inside a character', () => {
-    const body = issueBody(KEY, 'é'.repeat(MAX_ISSUE_REPORT_BYTES), 'b');
-    assert.ok(body.length < 65_536);
+    const body = issueBody(KEY, 'é'.repeat(MAX_ISSUE_BODY_BYTES), 'b');
+    assert.ok(Buffer.byteLength(body) <= MAX_ISSUE_BODY_BYTES);
     assert.ok(body.includes('(cut to fit an issue'));
     assert.ok(!body.includes('�'));
   });

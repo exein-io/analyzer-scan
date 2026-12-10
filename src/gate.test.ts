@@ -18,10 +18,13 @@ import {
   renderStatusSummary,
   blockedSections,
   configFileInPlay,
+  MAX_COMMENT_SUMMARY_BYTES,
+  MAX_CVE_ROWS,
   renderSummary,
   runMode,
   type Deps,
 } from './gate.js';
+import { commentBody, MAX_COMMENT_LENGTH } from './comment.js';
 import type { GateInputs, Inputs, ScanInputs, StatusInputs, Upload } from './inputs.js';
 
 const OBJECT_ID = '11111111-1111-4111-8111-111111111111';
@@ -487,13 +490,55 @@ describe('gate: true', () => {
     it('names the blocking CVEs in the build log, the summary and the comment', async () => {
       const r = await failing(false);
       for (const md of [r.summaries[0], r.comments[0].body]) {
-        assert.ok(md.includes(`**Why the gate failed**\n\n- ${failure}\n\n### Blocking CVEs`), md);
+        // The decision, the scan and the counts first; the CVEs after them.
+        const at = (text: string) => md.indexOf(text);
+        assert.ok(md.includes(`**Why the gate failed**\n\n- ${failure}\n`), md);
+        assert.ok(at('**Why the gate failed**') < at(`Scan [${SCAN_ID}]`), md);
+        assert.ok(at(`Scan [${SCAN_ID}]`) < at('| Severity |'), md);
+        assert.ok(at('| Severity |') < at('### Blocking CVEs'), md);
+        assert.ok(!md.includes('… and'), md);
       }
       for (const text of [r.infos.join('\n'), r.summaries[0], r.comments[0].body]) {
         assert.ok(text.includes('### Blocking CVEs at fail-on fix-now'), text);
         assert.ok(text.includes('| CVE-2021-3711 | critical |'), text);
         assert.ok(!text.includes('not copied'), text);
       }
+    });
+
+    it('keeps a comment on 2,000 blocking CVEs within what GitHub takes, the decision first', async () => {
+      const rows = Array.from(
+        { length: 2000 },
+        (_, i) => `| CVE-2024-${i} | critical | reachable | yes | ${'libfoo 1.0, '.repeat(40)} |`,
+      );
+      const big = md.replace(/^\| CVE-2021-3711 .*$/m, rows.join('\n'));
+      const r = await run(
+        gate({ failOn: 'fix-now' }),
+        {
+          gate: gateFailed(
+            report({
+              'fail-on': 'fix-now',
+              passed: false,
+              blocking: 2000,
+              failures: [failure],
+              'markdown-path': '/tmp/report.md',
+            }),
+          ),
+        },
+        { texts: { '/tmp/report.md': big } },
+      );
+      const sent = commentBody(
+        'gw',
+        r.comments[0].body,
+        '<sub>From run 1 on abcdef0. Updated on each run.</sub>',
+      );
+      assert.ok(sent.length <= MAX_COMMENT_LENGTH && Buffer.byteLength(sent) <= MAX_COMMENT_LENGTH);
+      assert.ok(!sent.includes('cut to fit'), 'the list is cut, not the comment');
+      assert.ok(sent.indexOf('**Why the gate failed**') < sent.indexOf('### Blocking CVEs'));
+      assert.ok(sent.indexOf('| Severity |') < sent.indexOf('### Blocking CVEs'));
+      assert.equal((sent.match(/^\| CVE-2024-/gm) ?? []).length, MAX_CVE_ROWS);
+      assert.ok(sent.includes(`… and ${2000 - MAX_CVE_ROWS} more: [the scan](${SCAN_URL}) lists every CVE.`));
+      // The build log keeps the CLI's whole section.
+      assert.ok(r.infos.join('\n').includes('| CVE-2024-1999 |'));
     });
 
     it('lists no CVEs when the gate passed', async () => {
@@ -1857,6 +1902,94 @@ describe('renderSummary with a config file', () => {
       renderComparisonLine({ baseScan: 'b', blockingNew: 0, blockingNewBeforeIgnores: 2, failOnNew: 'high' }),
       'New critical/high: 0 (2 before the ignore list) against base scan `b`.',
     );
+  });
+});
+
+describe('renderSummary with a long list of blocking CVEs', () => {
+  /** The CLI's blocking section with `n` rows, each with a long components cell, as blockedSections copies it. */
+  const blockingSection = (n: number, cliTotal?: number) =>
+    [
+      '### Blocking CVEs at fail-on fix-now',
+      '',
+      '| CVE | Severity | Reachability | Fix now | Components |',
+      '|---|---|---|---|---|',
+      ...Array.from(
+        { length: n },
+        (_, i) =>
+          `| CVE-2024-${String(i).padStart(5, '0')} | critical | reachable | yes | ${'libfoo 1.0, '.repeat(20)} |`,
+      ),
+      ...(cliTotal
+        ? ['', `The first ${n} of ${cliTotal} blocking CVEs are listed; the VEX holds them all.`]
+        : []),
+    ].join('\n');
+  const failure = '2000 CVEs are fix-now';
+  const failed = report({ 'fail-on': 'fix-now', passed: false, blocking: 2000, failures: [failure] });
+  const head = (md: string) => md.slice(0, md.indexOf('### Blocking CVEs'));
+
+  it(`lists the first ${MAX_CVE_ROWS}, then how many more, with the scan's link`, () => {
+    const md = renderSummary(failed, undefined, { blocked: blockingSection(2000) });
+    assert.equal((md.match(/^\| CVE-2024-/gm) ?? []).length, MAX_CVE_ROWS);
+    assert.ok(
+      md.includes(`\n\n… and ${2000 - MAX_CVE_ROWS} more: [the scan](${SCAN_URL}) lists every CVE.\n`),
+      md,
+    );
+  });
+
+  it("takes the total from the CLI's own line of a list it cut, and replaces that line", () => {
+    const md = renderSummary(failed, undefined, { blocked: blockingSection(100, 2000) });
+    assert.ok(md.includes(`… and ${2000 - MAX_CVE_ROWS} more`), md);
+    assert.ok(!md.includes('The first 100 of 2000'), md);
+  });
+
+  it('keeps a short list whole, with no line of more', () => {
+    const md = renderSummary(failed, undefined, { blocked: blockingSection(3) });
+    assert.equal((md.match(/^\| CVE-2024-/gm) ?? []).length, 3);
+    assert.ok(!md.includes('… and'), md);
+  });
+
+  it('fits a comment, with the decision, the fix-now line, the counts and the scan first', () => {
+    const fixNow = { total: 2000, critical: 2000, high: 0, medium: 0, low: 0, unknown: 0 };
+    const big = report({
+      ...failed,
+      'cve-counts': counts({ critical: tiers({ all: 2000, reachable: 2000 }), 'fix-now': fixNow }),
+    });
+    const small = renderSummary(big, 'gw', { blocked: blockingSection(0) });
+    // Room for some of the rows of ~280 bytes, not for MAX_CVE_ROWS of them.
+    const md = renderSummary(big, 'gw', { blocked: blockingSection(2000) }, 5_000);
+    assert.ok(Buffer.byteLength(md) <= 5_000, String(Buffer.byteLength(md)));
+    assert.equal(head(md), head(small));
+    for (const text of [`- ${failure}`, 'Fix now: **2000**', `Scan [${SCAN_ID}]`, '| Critical | 2000 |']) {
+      assert.ok(head(md).includes(text), text);
+    }
+    const rows = (md.match(/^\| CVE-2024-/gm) ?? []).length;
+    assert.ok(rows > 0 && rows < MAX_CVE_ROWS, String(rows));
+    assert.ok(md.includes(`… and ${2000 - rows} more`), md);
+  });
+
+  it(`stays within ${MAX_COMMENT_SUMMARY_BYTES} bytes for the comment at any list`, () => {
+    const ignored: IgnoredCve[] = Array.from({ length: 2000 }, (_, i) => ({
+      id: `CVE-2023-${i}`,
+      rule: 'fail-on',
+      reason: 'x'.repeat(200),
+      expires: '2027-01-01',
+      components: [],
+    }));
+    const md = renderSummary(
+      report({ ...failed, ignored }),
+      'gw',
+      { blocked: blockingSection(2000) },
+      MAX_COMMENT_SUMMARY_BYTES,
+    );
+    assert.ok(Buffer.byteLength(md) <= MAX_COMMENT_SUMMARY_BYTES);
+    assert.ok(md.includes(`… and ${2000 - MAX_CVE_ROWS} more: \`exein-ci-config.toml\` lists them all.`), md);
+    assert.ok(md.trimEnd().endsWith('</details>'), md.slice(-200));
+  });
+
+  it('cuts only a decision that alone is over the budget', () => {
+    const md = renderSummary(report({ ...failed, failures: ['x'.repeat(5000)] }), 'gw', {}, 1000);
+    assert.ok(Buffer.byteLength(md) <= 1000);
+    assert.ok(md.startsWith('## Exein Analyzer release gate: failed'));
+    assert.ok(md.endsWith('(cut to fit: the build log has the whole decision)\n'));
   });
 });
 

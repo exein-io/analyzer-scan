@@ -16,6 +16,7 @@ import {
   type NewScan,
   type ScanStatus,
 } from './analyzer.js';
+import { byteLength, capTables, cutToBytes, fitRows } from './fit.js';
 import {
   CI_CONFIG_FILE,
   DEFAULT_FAIL_ON,
@@ -316,7 +317,7 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
     };
     await deps.writeSummary(renderSummary(report, undefined, context));
     key ??= report['object-id'];
-    await deps.prComment?.(key, renderSummary(report, key, context));
+    await deps.prComment?.(key, renderSummary(report, key, context, MAX_COMMENT_SUMMARY_BYTES));
     await deps.gateOutputs?.(key, report);
     return report;
   } catch (err) {
@@ -427,6 +428,18 @@ export function reportFixNow(report: GateReport): FixNow | undefined {
   );
 }
 
+/** The most rows of each CVE table in the job summary and the comment; the scan lists every CVE. */
+export const MAX_CVE_ROWS = 25;
+
+/** The job summary's budget in bytes: GitHub takes at most 1 MiB of a step's summary. */
+export const MAX_SUMMARY_BYTES = 1_000_000;
+
+/**
+ * The comment's budget in bytes, below the 65,536 characters GitHub takes in a comment, with room for the
+ * comment's marker and footer. `commentBody` still cuts the whole comment to the limit.
+ */
+export const MAX_COMMENT_SUMMARY_BYTES = 60_000;
+
 /** What the summary knows beyond the report. */
 export interface SummaryContext {
   /** The action passed `fail-on fix-now` itself, as neither the input nor a config file set it. */
@@ -489,31 +502,44 @@ function ignoredCount(ignored: IgnoredCve[]): number {
   return new Set(ignored.map((e) => e.id)).size;
 }
 
-/** The ignored CVEs, folded: a table of each with its reason, expiry and components. */
-function renderIgnored(ignored: IgnoredCve[], file: string): string[] {
+/** The ignored CVEs, folded: a table of the first `rows` with their reason, expiry and components. */
+function renderIgnored(ignored: IgnoredCve[], file: string, rows: number): string[] {
   const count = ignoredCount(ignored);
+  const shown = ignored.slice(0, Math.max(0, rows));
+  const hidden = ignored.length - shown.length;
   return [
     '<details>',
     `<summary>${count} ${count === 1 ? 'CVE' : 'CVEs'} ignored by ${htmlText(file)}</summary>`,
     '',
-    '| CVE | Reason | Expires | Components | Rule |',
-    '|---|---|---|---|---|',
-    ...ignored.map(
+    ...(shown.length > 0 ? ['| CVE | Reason | Expires | Components | Rule |', '|---|---|---|---|---|'] : []),
+    ...shown.map(
       (e) =>
         // <code>, not a code span: a code span shows a backslash escape as written, so `\\` would show doubled.
         `| <code>${cell(e.id)}</code> | ${cell(e.reason)} | ${cell(e.expires)} | ` +
         `${e.components.length > 0 ? cell(e.components.join(', ')) : 'all'} | ${cell(e.rule)} |`,
     ),
+    ...(hidden > 0
+      ? [...(shown.length > 0 ? [''] : []), `… and ${hidden} more: ${codeSpan(file)} lists them all.`]
+      : []),
     '',
     '</details>',
   ];
 }
 
 /**
- * The job summary: the decision and why, and a table of the counts per severity. With `object`, the comment
+ * The job summary: the decision and why, the fix-now line, the scan and a table of the counts per severity, then
+ * the CVEs that failed the gate and the ignored ones, each list cut to `MAX_CVE_ROWS`. With `object`, the comment
  * on the pull request, whose heading names the object, as a workflow may gate several.
+ *
+ * At most `maxBytes`: a summary over it lists fewer CVEs, down to none, so a long list never pushes out the
+ * decision. Only a decision that alone is over it is cut.
  */
-export function renderSummary(report: GateReport, object?: string, context: SummaryContext = {}): string {
+export function renderSummary(
+  report: GateReport,
+  object?: string,
+  context: SummaryContext = {},
+  maxBytes = MAX_SUMMARY_BYTES,
+): string {
   const failOn = report['fail-on'];
   const counts = report['cve-counts'];
   const ignored = readIgnored(report);
@@ -533,9 +559,6 @@ export function renderSummary(report: GateReport, object?: string, context: Summ
   }
   if (report.failures.length > 0) {
     lines.push('**Why the gate failed**', '', ...report.failures.map((f) => `- ${f}`), '');
-  }
-  if (context.blocked) {
-    lines.push(context.blocked, '');
   }
   const source = failOnSource(report, context);
   if (source) {
@@ -619,11 +642,24 @@ export function renderSummary(report: GateReport, object?: string, context: Summ
     const why = report.warnings.length > 0 ? report.warnings.join('; ') : 'The PDF report is missing';
     lines.push('', `${why}. The gate does not need it.`);
   }
-  if (ignored.length > 0) {
-    // Last, so a comment cut in a long list still has the counts, the fix-now line and the scan above it.
-    lines.push('', ...renderIgnored(ignored, configName(report)));
+  // The lists last, so a cut never takes the decision, the counts or the scan's link.
+  const more = (hidden: number) => `… and ${hidden} more: [the scan](${report.url}) lists every CVE.`;
+  const render = (rows: number) => {
+    const lists: string[] = [];
+    if (context.blocked) {
+      lists.push('', capTables(context.blocked, rows, more));
+    }
+    if (ignored.length > 0) {
+      lists.push('', ...renderIgnored(ignored, configName(report), rows));
+    }
+    return [...lines, ...lists].join('\n') + '\n';
+  };
+  const fits = fitRows(render, MAX_CVE_ROWS, maxBytes);
+  if (fits !== undefined) {
+    return fits;
   }
-  return lines.join('\n') + '\n';
+  const cut = '\n\n(cut to fit: the build log has the whole decision)\n';
+  return cutToBytes(render(0), maxBytes - byteLength(cut)) + cut;
 }
 
 /**
