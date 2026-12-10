@@ -302,8 +302,11 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
     }
     // A failed gate names its CVEs: in the build log, the job summary and the comment.
     const markdownPath = report['markdown-path'];
+    // The new CVE findings only when some of them block: a gate that failed on fail-on alone has none.
     const blocked =
-      !report.passed && markdownPath ? blockedSections(deps.readText?.(markdownPath) ?? '') : '';
+      !report.passed && markdownPath
+        ? blockedSections(deps.readText?.(markdownPath) ?? '', comparison?.blockingNew !== 0)
+        : '';
     if (blocked) {
       deps.log.info(blocked);
     }
@@ -434,12 +437,14 @@ export interface SummaryContext {
 
 /**
  * The sections of the CLI's report.md that name the CVEs that failed the gate (`## Blocking CVEs…` and
- * `## New CVE findings…`), each heading one level down to sit under the summary's own. Empty when it has none.
+ * `## New CVE findings…`, left out without `withNew`), each heading one level down to sit under the summary's own.
+ * Empty when it has none.
  */
-export function blockedSections(markdown: string): string {
+export function blockedSections(markdown: string, withNew = true): string {
+  const heading = withNew ? /^## (Blocking CVEs|New CVE findings)/ : /^## Blocking CVEs/;
   return markdown
     .split(/\n(?=## )/)
-    .filter((section) => /^## (Blocking CVEs|New CVE findings)/.test(section))
+    .filter((section) => heading.test(section))
     .map((section) => `#${section.trim()}`)
     .join('\n\n');
 }

@@ -1870,6 +1870,12 @@ describe('blockedSections', () => {
     );
   });
 
+  it('leaves out the new CVE findings without withNew, as when none of them block', () => {
+    const md =
+      '# T\n\n## Blocking CVEs at fail-on high\n\nrows\n\n## New CVE findings against base scan b\n\nnew\n';
+    assert.equal(blockedSections(md, false), '### Blocking CVEs at fail-on high\n\nrows');
+  });
+
   it('is empty for a report without them', () => {
     assert.equal(blockedSections('# T\n\n## CVE counts\n\nx\n'), '');
   });
