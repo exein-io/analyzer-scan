@@ -48,6 +48,8 @@ export interface Deps {
   workdir: string;
   /** Whether a file exists, as `fs.existsSync`. */
   fileExists(file: string): boolean;
+  /** A text file's content, or undefined when it can't be read. */
+  readText?(file: string): string | undefined;
   /** `ANALYZER_CI_CONFIG` of the step's environment: the config file the CLI reads when no `--config` is given. */
   configEnv?: string;
   /** Milliseconds, as `Date.now`. */
@@ -293,7 +295,17 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
         deps.setOutput(output, file);
       }
     }
-    const context: SummaryContext = { failOnByAction: !inputs.failOn && gateConfig.failOn !== undefined };
+    // A failed gate names its CVEs: in the build log, the job summary and the comment.
+    const markdownPath = report['markdown-path'];
+    const blocked =
+      !report.passed && markdownPath ? blockedSections(deps.readText?.(markdownPath) ?? '') : '';
+    if (blocked) {
+      deps.log.info(blocked);
+    }
+    const context: SummaryContext = {
+      failOnByAction: !inputs.failOn && gateConfig.failOn !== undefined,
+      ...(blocked ? { blocked } : {}),
+    };
     await deps.writeSummary(renderSummary(report, undefined, context));
     key ??= report['object-id'];
     await deps.prComment?.(key, renderSummary(report, key, context));
@@ -411,6 +423,20 @@ export function reportFixNow(report: GateReport): FixNow | undefined {
 export interface SummaryContext {
   /** The action passed `fail-on fix-now` itself, as neither the input nor a config file set it. */
   failOnByAction?: boolean;
+  /** The CVEs that failed the gate, as `blockedSections` takes them from the CLI's report.md. */
+  blocked?: string;
+}
+
+/**
+ * The sections of the CLI's report.md that name the CVEs that failed the gate (`## Blocking CVEs…` and
+ * `## New CVE findings…`), each heading one level down to sit under the summary's own. Empty when it has none.
+ */
+export function blockedSections(markdown: string): string {
+  return markdown
+    .split(/\n(?=## )/)
+    .filter((section) => /^## (Blocking CVEs|New CVE findings)/.test(section))
+    .map((section) => `#${section.trim()}`)
+    .join('\n\n');
 }
 
 /** The config file's name, as the report gives its path; `exein-ci-config.toml` when it gives none. */
@@ -497,6 +523,9 @@ export function renderSummary(report: GateReport, object?: string, context: Summ
   }
   if (report.failures.length > 0) {
     lines.push(...report.failures.map((f) => `- ${f}`), '');
+  }
+  if (context.blocked) {
+    lines.push(context.blocked, '');
   }
   const source = failOnSource(report, context);
   if (source) {

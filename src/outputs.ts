@@ -19,16 +19,16 @@ function anyOn(outputs: GateOutputsInputs): boolean {
 }
 
 /**
- * Where the gate writes its Markdown report for the issue and the reports commit when the `markdown` input is empty: a file of its own
- * under `tempDir`. Undefined when the input is set, when no step needs it, or for a CLI older than v1.2.0, which
- * refuses `--markdown`: the issue then says the gate wrote no report, and the commit has none.
+ * Where the gate writes its Markdown report when the `markdown` input is empty: a file of its own under `tempDir`,
+ * for the issue, the reports commit, and the blocking CVEs the summary and the comment list. Undefined when the
+ * input is set, or for a CLI older than v1.2.0, which refuses `--markdown`: the issue then says the gate wrote no
+ * report, the commit has none, and the summary lists no CVEs.
  */
 export function defaultMarkdownPath(
   inputs: Pick<GateInputs, 'markdown' | 'cliVersion'>,
-  outputs: GateOutputsInputs,
   tempDir: string,
 ): string | undefined {
-  if (inputs.markdown || !anyOn(outputs) || readsNoConfigFile(inputs.cliVersion)) {
+  if (inputs.markdown || readsNoConfigFile(inputs.cliVersion)) {
     return undefined;
   }
   return path.join(tempDir, 'report.md');

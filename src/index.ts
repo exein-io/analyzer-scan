@@ -45,7 +45,7 @@ async function main() {
     if (inputs.mode === 'gate') {
       const wanted = parseGateOutputs(core.getInput);
       const tempDir = path.join(process.env.RUNNER_TEMP || os.tmpdir(), `exein-analyzer-gate-${process.pid}`);
-      const markdown = defaultMarkdownPath(inputs, wanted, tempDir);
+      const markdown = defaultMarkdownPath(inputs, tempDir);
       if (markdown) {
         inputs.markdown = markdown;
       }
@@ -76,6 +76,13 @@ async function main() {
       // The CLI runs here too, so it finds exein-ci-config.toml where the action looks for it.
       workdir: process.cwd(),
       fileExists: fs.existsSync,
+      readText: (file) => {
+        try {
+          return fs.readFileSync(file, 'utf8');
+        } catch {
+          return undefined;
+        }
+      },
       ...(process.env.ANALYZER_CI_CONFIG ? { configEnv: process.env.ANALYZER_CI_CONFIG } : {}),
       now: Date.now,
       setFailed: core.setFailed,

@@ -32885,7 +32885,16 @@ async function runGate(inputs, deps) {
                 deps.setOutput(output, file);
             }
         }
-        const context = { failOnByAction: !inputs.failOn && gateConfig.failOn !== undefined };
+        // A failed gate names its CVEs: in the build log, the job summary and the comment.
+        const markdownPath = report['markdown-path'];
+        const blocked = !report.passed && markdownPath ? blockedSections(deps.readText?.(markdownPath) ?? '') : '';
+        if (blocked) {
+            deps.log.info(blocked);
+        }
+        const context = {
+            failOnByAction: !inputs.failOn && gateConfig.failOn !== undefined,
+            ...(blocked ? { blocked } : {}),
+        };
         await deps.writeSummary(renderSummary(report, undefined, context));
         key ??= report['object-id'];
         await deps.prComment?.(key, renderSummary(report, key, context));
@@ -32978,6 +32987,17 @@ function reportFixNow(report) {
     return ((counts ? fixNowCount(counts) : undefined) ??
         (typeof topLevel === 'number' ? { total: topLevel } : undefined));
 }
+/**
+ * The sections of the CLI's report.md that name the CVEs that failed the gate (`## Blocking CVEs…` and
+ * `## New CVE findings…`), each heading one level down to sit under the summary's own. Empty when it has none.
+ */
+function blockedSections(markdown) {
+    return markdown
+        .split(/\n(?=## )/)
+        .filter((section) => /^## (Blocking CVEs|New CVE findings)/.test(section))
+        .map((section) => `#${section.trim()}`)
+        .join('\n\n');
+}
 /** The config file's name, as the report gives its path; `exein-ci-config.toml` when it gives none. */
 function configName(report) {
     const file = report.config?.path;
@@ -33057,6 +33077,9 @@ function renderSummary(report, object, context = {}) {
     }
     if (report.failures.length > 0) {
         lines.push(...report.failures.map((f) => `- ${f}`), '');
+    }
+    if (context.blocked) {
+        lines.push(context.blocked, '');
     }
     const source = failOnSource(report, context);
     if (source) {
@@ -33502,12 +33525,13 @@ function anyOn(outputs) {
     return outputs.issueOnFail || outputs.commitReports;
 }
 /**
- * Where the gate writes its Markdown report for the issue and the reports commit when the `markdown` input is empty: a file of its own
- * under `tempDir`. Undefined when the input is set, when no step needs it, or for a CLI older than v1.2.0, which
- * refuses `--markdown`: the issue then says the gate wrote no report, and the commit has none.
+ * Where the gate writes its Markdown report when the `markdown` input is empty: a file of its own under `tempDir`,
+ * for the issue, the reports commit, and the blocking CVEs the summary and the comment list. Undefined when the
+ * input is set, or for a CLI older than v1.2.0, which refuses `--markdown`: the issue then says the gate wrote no
+ * report, the commit has none, and the summary lists no CVEs.
  */
-function defaultMarkdownPath(inputs, outputs, tempDir) {
-    if (inputs.markdown || !anyOn(outputs) || readsNoConfigFile(inputs.cliVersion)) {
+function defaultMarkdownPath(inputs, tempDir) {
+    if (inputs.markdown || readsNoConfigFile(inputs.cliVersion)) {
         return undefined;
     }
     return external_path_namespaceObject.join(tempDir, 'report.md');
@@ -33828,7 +33852,7 @@ async function main() {
         if (inputs.mode === 'gate') {
             const wanted = parseGateOutputs(getInput);
             const tempDir = external_path_namespaceObject.join(process.env.RUNNER_TEMP || external_os_namespaceObject.tmpdir(), `exein-analyzer-gate-${process.pid}`);
-            const markdown = defaultMarkdownPath(inputs, wanted, tempDir);
+            const markdown = defaultMarkdownPath(inputs, tempDir);
             if (markdown) {
                 inputs.markdown = markdown;
             }
@@ -33858,6 +33882,14 @@ async function main() {
             // The CLI runs here too, so it finds exein-ci-config.toml where the action looks for it.
             workdir: process.cwd(),
             fileExists: external_fs_namespaceObject.existsSync,
+            readText: (file) => {
+                try {
+                    return external_fs_namespaceObject.readFileSync(file, 'utf8');
+                }
+                catch {
+                    return undefined;
+                }
+            },
             ...(process.env.ANALYZER_CI_CONFIG ? { configEnv: process.env.ANALYZER_CI_CONFIG } : {}),
             now: Date.now,
             setFailed: setFailed,

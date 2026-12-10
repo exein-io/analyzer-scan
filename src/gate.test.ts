@@ -16,6 +16,7 @@ import {
   renderComparisonLine,
   renderErrorSummary,
   renderStatusSummary,
+  blockedSections,
   renderSummary,
   runMode,
   type Deps,
@@ -161,7 +162,7 @@ interface Run {
 async function run(
   inputs: Inputs,
   replies: { new?: Reply; gate?: Reply; status?: Reply } = {},
-  workspace: { files?: string[]; configEnv?: string } = {},
+  workspace: { files?: string[]; configEnv?: string; texts?: Record<string, string> } = {},
 ): Promise<Run> {
   let clock = 0;
   const r: Run = {
@@ -198,6 +199,7 @@ async function run(
     },
     workdir: OUT_DIR,
     fileExists: (file) => (workspace.files ?? []).includes(file),
+    readText: (file) => workspace.texts?.[file],
     ...(workspace.configEnv ? { configEnv: workspace.configEnv } : {}),
     now: () => clock,
     setFailed: (message) => r.failed.push(message),
@@ -443,6 +445,57 @@ describe('gate: true', () => {
 
     it('fails the step, naming the scan when the report lists no failure', () => {
       assert.deepEqual(r.failed, [`The gate failed for scan ${SCAN_ID}`]);
+    });
+  });
+
+  describe('a failed gate with a report.md', () => {
+    const failure = '1 CVE is fix-now in scan ' + SCAN_ID;
+    const md = [
+      '# Exein Analyzer gate: failed',
+      '',
+      '## Why the gate failed',
+      '',
+      '- 1 CVE is fix-now',
+      '',
+      '## Blocking CVEs at fail-on fix-now',
+      '',
+      '| CVE | Severity | Reachability | Fix now | Components |',
+      '|---|---|---|---|---|',
+      '| CVE-2021-3711 | critical | reachable | yes (EPSS 0.8858) | libssl1.1 1.1.1g-r0 |',
+      '',
+      '## CVE counts',
+      '',
+      'not copied',
+    ].join('\n');
+    const failing = (passed: boolean) =>
+      run(
+        gate({ failOn: 'fix-now' }),
+        {
+          gate: (passed ? done : gateFailed)(
+            report({
+              'fail-on': 'fix-now',
+              passed,
+              'markdown-path': '/tmp/report.md',
+              ...(passed ? {} : { blocking: 1, failures: [failure] }),
+            }),
+          ),
+        },
+        { texts: { '/tmp/report.md': md } },
+      );
+
+    it('names the blocking CVEs in the build log, the summary and the comment', async () => {
+      const r = await failing(false);
+      for (const text of [r.infos.join('\n'), r.summaries[0], r.comments[0].body]) {
+        assert.ok(text.includes('### Blocking CVEs at fail-on fix-now'), text);
+        assert.ok(text.includes('| CVE-2021-3711 | critical |'), text);
+        assert.ok(!text.includes('not copied'), text);
+      }
+    });
+
+    it('lists no CVEs when the gate passed', async () => {
+      const r = await failing(true);
+      assert.ok(!r.summaries[0].includes('Blocking CVEs at'));
+      assert.ok(!r.comments[0].body.includes('Blocking CVEs at'));
     });
   });
 
@@ -1759,5 +1812,20 @@ describe('renderSummary with a config file', () => {
       renderComparisonLine({ baseScan: 'b', blockingNew: 0, blockingNewBeforeIgnores: 2, failOnNew: 'high' }),
       'New critical/high: 0 (2 before the ignore list) against base scan `b`.',
     );
+  });
+});
+
+describe('blockedSections', () => {
+  it('takes the blocking and new-findings sections, one heading level down', () => {
+    const md =
+      '# T\n\n## Why\n\nx\n\n## Blocking CVEs at fail-on high\n\nrows\n\n## New CVE findings against base scan b\n\nnew\n\n## Files\n\nf\n';
+    assert.equal(
+      blockedSections(md),
+      '### Blocking CVEs at fail-on high\n\nrows\n\n### New CVE findings against base scan b\n\nnew',
+    );
+  });
+
+  it('is empty for a report without them', () => {
+    assert.equal(blockedSections('# T\n\n## CVE counts\n\nx\n'), '');
   });
 });

@@ -472,14 +472,13 @@ describe('repositoryIsPrivate', () => {
 describe('defaultMarkdownPath', () => {
   const inputs = { cliVersion: 'v1.2.0' };
 
-  it('is a file of its own when the issue needs a report and markdown is unset', () => {
-    assert.equal(defaultMarkdownPath(inputs, OUTPUTS, '/tmp/x'), path.join('/tmp/x', 'report.md'));
+  it('is a file of its own when markdown is unset, so a failed gate can list its CVEs', () => {
+    assert.equal(defaultMarkdownPath(inputs, '/tmp/x'), path.join('/tmp/x', 'report.md'));
   });
 
-  it('is unset with the markdown input, with the issue off, or for a CLI that refuses --markdown', () => {
-    assert.equal(defaultMarkdownPath({ ...inputs, markdown: 'r.md' }, OUTPUTS, '/tmp/x'), undefined);
-    assert.equal(defaultMarkdownPath(inputs, { ...OUTPUTS, issueOnFail: false }, '/tmp/x'), undefined);
-    assert.equal(defaultMarkdownPath({ cliVersion: 'v1.1.0' }, OUTPUTS, '/tmp/x'), undefined);
+  it('is unset with the markdown input, or for a CLI that refuses --markdown', () => {
+    assert.equal(defaultMarkdownPath({ ...inputs, markdown: 'r.md' }, '/tmp/x'), undefined);
+    assert.equal(defaultMarkdownPath({ cliVersion: 'v1.1.0' }, '/tmp/x'), undefined);
   });
 });
 
