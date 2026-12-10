@@ -1383,8 +1383,8 @@ describe('renderSummary', () => {
     });
   });
 
-  it('shows the fix-now count when the server sends one', () => {
-    const md = renderSummary(report({ 'cve-counts': counts({ 'fix-now': 2 }) }));
+  it('shows the fix-now count in bold at fail-on `fix-now`, where they fail the gate', () => {
+    const md = renderSummary(report({ 'fail-on': 'fix-now', 'cve-counts': counts({ 'fix-now': 2 }) }));
     assert.ok(
       md.includes(
         '\nFix now: **2** CVEs are reachable and dangerous (in CISA KEV or above the EPSS threshold).\n',
@@ -1392,9 +1392,32 @@ describe('renderSummary', () => {
     );
   });
 
+  it("says under a severity rule that the fix-now CVEs don't fail the gate, without bold", () => {
+    const md = renderSummary(report({ 'fail-on': 'high', 'cve-counts': counts({ 'fix-now': 2 }) }));
+    assert.ok(
+      md.includes(
+        "\nFix now: 2 CVEs are reachable and dangerous (in CISA KEV or above the EPSS threshold). They don't fail the gate at fail-on `high`.\n",
+      ),
+      md,
+    );
+    assert.ok(!md.includes('**2**'), md);
+  });
+
+  it('says it of a single fix-now CVE, and of fail-on `none`', () => {
+    const md = renderSummary(report({ 'fail-on': 'none', 'fix-now': 1 }));
+    assert.ok(md.includes(". It doesn't fail the gate at fail-on `none`.\n"), md);
+  });
+
+  it('says nothing of the gate when no CVE is fix-now', () => {
+    const md = renderSummary(report({ 'fail-on': 'high', 'fix-now': 0 }));
+    assert.ok(md.includes('(in CISA KEV or above the EPSS threshold).\n'), md);
+    assert.ok(!md.includes("don't fail"), md);
+  });
+
   it('shows the fix-now object of the v2 counts, with its split per severity', () => {
     const md = renderSummary(
       report({
+        'fail-on': 'fix-now',
         'cve-counts': counts({
           'fix-now': { total: 3, critical: 1, high: 2, medium: 0, low: 0, unknown: 0 },
         }),
@@ -1437,7 +1460,7 @@ describe('renderSummary', () => {
         }),
       }),
     );
-    assert.ok(md.includes('(in CISA KEV or above the EPSS threshold): 2 high.\n'));
+    assert.ok(md.includes("(in CISA KEV or above the EPSS threshold): 2 high. They don't fail"));
   });
 
   it('shows no split when the fix-now total is none', () => {
@@ -1453,7 +1476,7 @@ describe('renderSummary', () => {
     const md = renderSummary(
       report({ 'cve-counts': counts({ 'fix-now': { high: 1 } as unknown as FixNow, fix_now: 1 }) }),
     );
-    assert.ok(md.includes('\nFix now: **1** CVE is reachable'));
+    assert.ok(md.includes('\nFix now: 1 CVE is reachable'));
   });
 
   it('reads the fix-now count in snake case too, and says none', () => {
@@ -1493,7 +1516,7 @@ describe('renderSummary', () => {
 
   it('reads the top-level fix-now of the gate report when the counts have none', () => {
     const md = renderSummary(report({ 'fix-now': 1 }));
-    assert.ok(md.includes('\nFix now: **1** CVE is reachable and dangerous'));
+    assert.ok(md.includes('\nFix now: 1 CVE is reachable and dangerous'));
   });
 
   it('ignores a null top-level fix-now', () => {

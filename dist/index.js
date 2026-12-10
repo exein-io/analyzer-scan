@@ -33100,7 +33100,12 @@ function renderSummary(report, object, context = {}) {
         const split = total > 0
             ? SEVERITY_ROWS.filter((sev) => (fixNow[sev] ?? 0) > 0).map((sev) => `${fixNow[sev]} ${sev}`)
             : [];
-        lines.push(`Fix now: ${total > 0 ? `**${total}**` : '0'} ${total === 1 ? 'CVE is' : 'CVEs are'} reachable and dangerous (in CISA KEV or above the EPSS threshold)${split.length > 0 ? `: ${split.join(', ')}` : ''}.`, '');
+        // Bold only where they fail the gate; under any other fail-on the line says they don't, as the CLI does.
+        const gates = failOn === 'fix-now';
+        const notGating = !gates && total > 0
+            ? ` ${total === 1 ? "It doesn't" : "They don't"} fail the gate at fail-on \`${failOn}\`.`
+            : '';
+        lines.push(`Fix now: ${gates && total > 0 ? `**${total}**` : total} ${total === 1 ? 'CVE is' : 'CVEs are'} reachable and dangerous (in CISA KEV or above the EPSS threshold)${split.length > 0 ? `: ${split.join(', ')}` : ''}.${notGating}`, '');
     }
     if (comparison) {
         lines.push(renderComparisonLine(comparison), '');
