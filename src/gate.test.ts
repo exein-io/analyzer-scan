@@ -541,6 +541,31 @@ describe('gate: true', () => {
       assert.ok(r.infos.join('\n').includes('| CVE-2024-1999 |'));
     });
 
+    it('leaves out the new CVE findings of a comparison that did not run', async () => {
+      const notCompared = md.replace(
+        '## CVE counts',
+        '## New CVE findings against base scan b\n\nNot compared: the base scan has no CVEs yet\n\n## CVE counts',
+      );
+      const r = await run(
+        gate({ failOn: 'fix-now' }),
+        {
+          gate: gateFailed(
+            report({
+              'fail-on': 'fix-now',
+              passed: false,
+              blocking: 1,
+              failures: [failure],
+              'markdown-path': '/tmp/report.md',
+              comparison: { 'base-scan': 'b', 'not-compared-reason': 'the base scan has no CVEs yet' },
+            }),
+          ),
+        },
+        { texts: { '/tmp/report.md': notCompared } },
+      );
+      assert.ok(r.summaries[0].includes('### Blocking CVEs at fail-on fix-now'), r.summaries[0]);
+      assert.ok(!r.summaries[0].includes('### New CVE findings'), r.summaries[0]);
+    });
+
     it('lists no CVEs when the gate passed', async () => {
       const r = await failing(true);
       assert.ok(!r.summaries[0].includes('Blocking CVEs at'));
@@ -1379,7 +1404,7 @@ describe('renderSummary', () => {
         '| Low | 0 | 0 | 0 | 0 | – |',
         '| Unknown | 0 | 0 | 0 | 0 | – |',
         '',
-        'Blocks: the reachable and unresolved CVEs, the ones that fail the gate at fail-on `critical`. – marks a severity that never blocks at fail-on `critical`.',
+        "Blocks: the reachable and unresolved CVEs, the ones that fail the gate at fail-on `critical`. – marks a severity that fail-on `critical` doesn't gate.",
         '',
       ].join('\n'),
     );
@@ -1567,7 +1592,7 @@ describe('renderSummary', () => {
   it('marks unknown as never blocking, not as below fail-on, at fail-on `low`', () => {
     const md = renderSummary(report({ 'fail-on': 'low' }));
     assert.ok(md.includes('| Unknown | 0 | 0 | 0 | 0 | – |\n'), md);
-    assert.ok(md.includes('– marks a severity that never blocks at fail-on `low`.'), md);
+    assert.ok(md.includes("– marks a severity that fail-on `low` doesn't gate."), md);
   });
 
   it('says a fix-now gate passed with no fix-now CVE', () => {
@@ -1983,6 +2008,37 @@ describe('renderSummary with a long list of blocking CVEs', () => {
     assert.ok(Buffer.byteLength(md) <= MAX_COMMENT_SUMMARY_BYTES);
     assert.ok(md.includes(`… and ${2000 - MAX_CVE_ROWS} more: \`exein-ci-config.toml\` lists them all.`), md);
     assert.ok(md.trimEnd().endsWith('</details>'), md.slice(-200));
+  });
+
+  it('counts the ignored CVEs it leaves out in CVEs, not rows', () => {
+    // Each CVE ignored under both rules: two rows apiece.
+    const ignored: IgnoredCve[] = Array.from({ length: 30 }, (_, i) =>
+      (['fail-on', 'fail-on-new'] as const).map((rule) => ({
+        id: `CVE-2023-${i}`,
+        rule,
+        reason: 'r',
+        expires: '2027-01-01',
+        components: [],
+      })),
+    ).flat();
+    const md = renderSummary(report({ ignored }));
+    assert.ok(md.includes('<summary>30 CVEs ignored by'), md);
+    // The first 25 rows hold 13 CVEs.
+    assert.ok(md.includes('… and 17 more: `exein-ci-config.toml` lists them all.'), md);
+  });
+
+  it('closes the folded list of ignored CVEs when it cuts inside it', () => {
+    const ignored: IgnoredCve[] = [
+      { id: 'CVE-2023-1', rule: 'fail-on', reason: 'r', expires: '2027-01-01', components: [] },
+    ];
+    const whole = renderSummary(report({ ...failed, failures: ['x'], ignored }), 'gw');
+    // Room for the summary up to 20 bytes into the folded list, the cut's notice and the closing tag.
+    const budget = Buffer.byteLength(whole.slice(0, whole.indexOf('<details>'))) + 20 + 52 + 12;
+    const md = renderSummary(report({ ...failed, failures: ['x'], ignored }), 'gw', {}, budget);
+    assert.ok(Buffer.byteLength(md) <= budget);
+    assert.ok(md.endsWith('(cut to fit: the build log has the whole decision)\n'), md);
+    assert.ok(md.includes('<details>'), md);
+    assert.ok(md.includes('\n\n</details>\n\n(cut to fit'), md);
   });
 
   it('cuts only a decision that alone is over the budget', () => {

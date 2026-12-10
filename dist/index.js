@@ -33000,7 +33000,7 @@ async function runGate(inputs, deps) {
         const markdownPath = report['markdown-path'];
         // The new CVE findings only when some of them block: a gate that failed on fail-on alone has none.
         const blocked = !report.passed && markdownPath
-            ? blockedSections(deps.readText?.(markdownPath) ?? '', comparison?.blockingNew !== 0)
+            ? blockedSections(deps.readText?.(markdownPath) ?? '', (comparison?.blockingNew ?? 0) > 0)
             : '';
         if (blocked) {
             deps.log.info(blocked);
@@ -33081,7 +33081,7 @@ function blocksColumn(failOn, fixNow) {
     return {
         cell: (s, n) => (gated.has(s) ? bold(n) : '–'),
         note: `Blocks: the reachable and unresolved CVEs, the ones that fail the gate at fail-on \`${failOn}\`. ` +
-            `– marks a severity that never blocks at fail-on \`${failOn}\`.`,
+            `– marks a severity that fail-on \`${failOn}\` doesn't gate.`,
     };
 }
 function capitalize(s) {
@@ -33162,7 +33162,8 @@ function ignoredCount(ignored) {
 function renderIgnored(ignored, file, rows) {
     const count = ignoredCount(ignored);
     const shown = ignored.slice(0, Math.max(0, rows));
-    const hidden = ignored.length - shown.length;
+    // In CVEs, as the count above: a CVE ignored under both rules has two rows.
+    const hidden = count - ignoredCount(shown);
     return [
         '<details>',
         `<summary>${count} ${count === 1 ? 'CVE' : 'CVEs'} ignored by ${htmlText(file)}</summary>`,
@@ -33290,7 +33291,11 @@ function renderSummary(report, object, context = {}, maxBytes = MAX_SUMMARY_BYTE
         return fits;
     }
     const cut = '\n\n(cut to fit: the build log has the whole decision)\n';
-    return cutToBytes(render(0), maxBytes - byteLength(cut)) + cut;
+    // A cut inside the folded list of ignored CVEs closes it, or the notice would fold away too.
+    const close = '\n\n</details>';
+    const kept = cutToBytes(render(0), maxBytes - byteLength(cut) - byteLength(close));
+    const open = (kept.match(/^<details>$/gm) ?? []).length > (kept.match(/^<\/details>$/gm) ?? []).length;
+    return kept + (open ? close : '') + cut;
 }
 /**
  * The comparison's line: `New critical/high: N against base scan …`, naming the severities at
