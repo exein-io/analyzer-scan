@@ -22,13 +22,17 @@ function anyOn(outputs: GateOutputsInputs): boolean {
  * Where the gate writes its Markdown report when the `markdown` input is empty: a file of its own under `tempDir`,
  * for the issue, the reports commit, and the blocking CVEs the summary and the comment list. Undefined when the
  * input is set, or for a CLI older than v1.2.0, which refuses `--markdown`: the issue then says the gate wrote no
- * report, the commit has none, and the summary lists no CVEs.
+ * report, the commit has none, and the summary lists no CVEs. Also undefined with a config file when neither the
+ * issue nor the reports commit is on, as `--markdown` would override the file's `[report] markdown`: the summary
+ * then reads the CLI's `markdown-path`, filled from the file when it names one.
  */
 export function defaultMarkdownPath(
   inputs: Pick<GateInputs, 'markdown' | 'cliVersion'>,
+  outputs: GateOutputsInputs,
+  hasConfigFile: boolean,
   tempDir: string,
 ): string | undefined {
-  if (inputs.markdown || readsNoConfigFile(inputs.cliVersion)) {
+  if (inputs.markdown || (hasConfigFile && !anyOn(outputs)) || readsNoConfigFile(inputs.cliVersion)) {
     return undefined;
   }
   return path.join(tempDir, 'report.md');
@@ -112,7 +116,7 @@ export interface GateOutputsContext {
   getInput: GetInput;
   log: Logger;
   setSecret(secret: string): void;
-  /** The `markdown` input, or `defaultMarkdownPath`: where the report is when the CLI names none. */
+  /** The `markdown` input, or `defaultMarkdownPath`: where the report is when the CLI's JSON has no `markdown-path`. */
   markdown?: string;
   /** The `junit` input: where the JUnit report is when the CLI names none. */
   junit?: string;

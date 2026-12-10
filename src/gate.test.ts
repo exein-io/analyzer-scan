@@ -17,6 +17,7 @@ import {
   renderErrorSummary,
   renderStatusSummary,
   blockedSections,
+  configFileInPlay,
   renderSummary,
   runMode,
   type Deps,
@@ -1293,6 +1294,24 @@ describe('gate: status', () => {
       const r = await run(status(), { status: { code: 1, stdout: '' } });
       assert.equal(r.error?.message, 'analyzer scan status exited 1');
     });
+  });
+});
+
+describe('configFileInPlay', () => {
+  const lookup = (files: string[] = [], configEnv?: string) => ({
+    workdir: '/ws',
+    fileExists: (file: string) => files.includes(file),
+    ...(configEnv ? { configEnv } : {}),
+  });
+
+  it('is on with the config input, ANALYZER_CI_CONFIG, or exein-ci-config.toml in the workspace', () => {
+    assert.equal(configFileInPlay({ config: 'ci.toml' }, lookup()), true);
+    assert.equal(configFileInPlay({}, lookup([], '/etc/ci.toml')), true);
+    assert.equal(configFileInPlay({}, lookup([path.join('/ws', 'exein-ci-config.toml')])), true);
+  });
+
+  it('is off with none of them', () => {
+    assert.equal(configFileInPlay({}, lookup()), false);
   });
 });
 

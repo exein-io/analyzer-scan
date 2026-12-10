@@ -5,7 +5,7 @@ import * as path from 'path';
 import { spawnCli } from './analyzer.js';
 import { installAnalyzerCli } from './cli.js';
 import { prCommenter, pullRequestHeadSha } from './comment.js';
-import { runMode, type Deps } from './gate.js';
+import { configFileInPlay, runMode, type Deps } from './gate.js';
 import { parseGateOutputs, parseInputs, parsePrComment } from './inputs.js';
 import { defaultMarkdownPath, gateOutputs, scanVersion } from './outputs.js';
 
@@ -40,12 +40,18 @@ async function main() {
             setSecret: core.setSecret,
           })
         : undefined;
+    // Where the action and the CLI look for exein-ci-config.toml: the CLI runs here too.
+    const configLookup = {
+      workdir: process.cwd(),
+      fileExists: fs.existsSync,
+      ...(process.env.ANALYZER_CI_CONFIG ? { configEnv: process.env.ANALYZER_CI_CONFIG } : {}),
+    };
     // The issue and the reports commit, also only from the gate.
     let outputs: ReturnType<typeof gateOutputs>;
     if (inputs.mode === 'gate') {
       const wanted = parseGateOutputs(core.getInput);
       const tempDir = path.join(process.env.RUNNER_TEMP || os.tmpdir(), `exein-analyzer-gate-${process.pid}`);
-      const markdown = defaultMarkdownPath(inputs, tempDir);
+      const markdown = defaultMarkdownPath(inputs, wanted, configFileInPlay(inputs, configLookup), tempDir);
       if (markdown) {
         inputs.markdown = markdown;
       }
@@ -73,9 +79,7 @@ async function main() {
           await core.summary.addRaw(markdown).write();
         }
       },
-      // The CLI runs here too, so it finds exein-ci-config.toml where the action looks for it.
-      workdir: process.cwd(),
-      fileExists: fs.existsSync,
+      ...configLookup,
       readText: (file) => {
         try {
           return fs.readFileSync(file, 'utf8');
@@ -83,7 +87,6 @@ async function main() {
           return undefined;
         }
       },
-      ...(process.env.ANALYZER_CI_CONFIG ? { configEnv: process.env.ANALYZER_CI_CONFIG } : {}),
       now: Date.now,
       setFailed: core.setFailed,
       ...(prComment ? { prComment } : {}),

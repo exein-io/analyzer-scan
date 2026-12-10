@@ -471,14 +471,28 @@ describe('repositoryIsPrivate', () => {
 
 describe('defaultMarkdownPath', () => {
   const inputs = { cliVersion: 'v1.2.0' };
+  const off = { ...OUTPUTS, issueOnFail: false, commitReports: false };
 
   it('is a file of its own when markdown is unset, so a failed gate can list its CVEs', () => {
-    assert.equal(defaultMarkdownPath(inputs, '/tmp/x'), path.join('/tmp/x', 'report.md'));
+    assert.equal(defaultMarkdownPath(inputs, off, false, '/tmp/x'), path.join('/tmp/x', 'report.md'));
   });
 
   it('is unset with the markdown input, or for a CLI that refuses --markdown', () => {
-    assert.equal(defaultMarkdownPath({ ...inputs, markdown: 'r.md' }, '/tmp/x'), undefined);
-    assert.equal(defaultMarkdownPath({ cliVersion: 'v1.1.0' }, '/tmp/x'), undefined);
+    assert.equal(defaultMarkdownPath({ ...inputs, markdown: 'r.md' }, OUTPUTS, false, '/tmp/x'), undefined);
+    assert.equal(defaultMarkdownPath({ cliVersion: 'v1.1.0' }, OUTPUTS, false, '/tmp/x'), undefined);
+  });
+
+  it("is unset with a config file and no issue or reports commit, so the file's [report] markdown stands", () => {
+    assert.equal(defaultMarkdownPath(inputs, off, true, '/tmp/x'), undefined);
+  });
+
+  it('is a file of its own with a config file when the issue or the reports commit needs the report', () => {
+    for (const on of [
+      { ...off, issueOnFail: true },
+      { ...off, commitReports: true },
+    ]) {
+      assert.equal(defaultMarkdownPath(inputs, on, true, '/tmp/x'), path.join('/tmp/x', 'report.md'));
+    }
   });
 });
 

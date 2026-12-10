@@ -32763,6 +32763,10 @@ function readsNoConfigFile(cliVersion) {
     const [major, minor] = [Number(m[1]), Number(m[2])];
     return major < 1 || (major === 1 && minor < 2);
 }
+/** Whether the CLI reads a config file: the `config` input, `ANALYZER_CI_CONFIG`, or one in the workspace. */
+function configFileInPlay(inputs, deps) {
+    return !!inputs.config || !!deps.configEnv || deps.fileExists(external_path_namespaceObject.join(deps.workdir, CI_CONFIG_FILE));
+}
 /**
  * The config file and `fail-on` of the gate. A `config` input that names no file throws. With no `fail-on` input
  * and no config file (the input, `ANALYZER_CI_CONFIG`, or `exein-ci-config.toml` in the workspace), the action
@@ -32778,9 +32782,7 @@ function resolveGateConfig(inputs, deps) {
         }
         resolved.config = file;
     }
-    const hasFile = resolved.config !== undefined ||
-        !!deps.configEnv ||
-        deps.fileExists(external_path_namespaceObject.join(deps.workdir, CI_CONFIG_FILE));
+    const hasFile = configFileInPlay(inputs, deps);
     // Without --fail-on, an older CLI would gate on its own default (critical) and never read the file: weaker
     // than the file asks, without a word. Stop before the upload instead.
     if (hasFile && readsNoConfigFile(inputs.cliVersion)) {
@@ -33533,10 +33535,12 @@ function anyOn(outputs) {
  * Where the gate writes its Markdown report when the `markdown` input is empty: a file of its own under `tempDir`,
  * for the issue, the reports commit, and the blocking CVEs the summary and the comment list. Undefined when the
  * input is set, or for a CLI older than v1.2.0, which refuses `--markdown`: the issue then says the gate wrote no
- * report, the commit has none, and the summary lists no CVEs.
+ * report, the commit has none, and the summary lists no CVEs. Also undefined with a config file when neither the
+ * issue nor the reports commit is on, as `--markdown` would override the file's `[report] markdown`: the summary
+ * then reads the CLI's `markdown-path`, filled from the file when it names one.
  */
-function defaultMarkdownPath(inputs, tempDir) {
-    if (inputs.markdown || readsNoConfigFile(inputs.cliVersion)) {
+function defaultMarkdownPath(inputs, outputs, hasConfigFile, tempDir) {
+    if (inputs.markdown || (hasConfigFile && !anyOn(outputs)) || readsNoConfigFile(inputs.cliVersion)) {
         return undefined;
     }
     return external_path_namespaceObject.join(tempDir, 'report.md');
@@ -33852,12 +33856,18 @@ async function main() {
                 setSecret: setSecret,
             })
             : undefined;
+        // Where the action and the CLI look for exein-ci-config.toml: the CLI runs here too.
+        const configLookup = {
+            workdir: process.cwd(),
+            fileExists: external_fs_namespaceObject.existsSync,
+            ...(process.env.ANALYZER_CI_CONFIG ? { configEnv: process.env.ANALYZER_CI_CONFIG } : {}),
+        };
         // The issue and the reports commit, also only from the gate.
         let outputs;
         if (inputs.mode === 'gate') {
             const wanted = parseGateOutputs(getInput);
             const tempDir = external_path_namespaceObject.join(process.env.RUNNER_TEMP || external_os_namespaceObject.tmpdir(), `exein-analyzer-gate-${process.pid}`);
-            const markdown = defaultMarkdownPath(inputs, tempDir);
+            const markdown = defaultMarkdownPath(inputs, wanted, configFileInPlay(inputs, configLookup), tempDir);
             if (markdown) {
                 inputs.markdown = markdown;
             }
@@ -33884,9 +33894,7 @@ async function main() {
                     await summary.addRaw(markdown).write();
                 }
             },
-            // The CLI runs here too, so it finds exein-ci-config.toml where the action looks for it.
-            workdir: process.cwd(),
-            fileExists: external_fs_namespaceObject.existsSync,
+            ...configLookup,
             readText: (file) => {
                 try {
                     return external_fs_namespaceObject.readFileSync(file, 'utf8');
@@ -33895,7 +33903,6 @@ async function main() {
                     return undefined;
                 }
             },
-            ...(process.env.ANALYZER_CI_CONFIG ? { configEnv: process.env.ANALYZER_CI_CONFIG } : {}),
             now: Date.now,
             setFailed: setFailed,
             ...(prComment ? { prComment } : {}),

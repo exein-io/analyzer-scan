@@ -167,6 +167,14 @@ export function readsNoConfigFile(cliVersion: string): boolean {
   return major < 1 || (major === 1 && minor < 2);
 }
 
+/** Whether the CLI reads a config file: the `config` input, `ANALYZER_CI_CONFIG`, or one in the workspace. */
+export function configFileInPlay(
+  inputs: Pick<GateInputs, 'config'>,
+  deps: Pick<Deps, 'workdir' | 'fileExists' | 'configEnv'>,
+): boolean {
+  return !!inputs.config || !!deps.configEnv || deps.fileExists(path.join(deps.workdir, CI_CONFIG_FILE));
+}
+
 /**
  * The config file and `fail-on` of the gate. A `config` input that names no file throws. With no `fail-on` input
  * and no config file (the input, `ANALYZER_CI_CONFIG`, or `exein-ci-config.toml` in the workspace), the action
@@ -185,10 +193,7 @@ export function resolveGateConfig(
     }
     resolved.config = file;
   }
-  const hasFile =
-    resolved.config !== undefined ||
-    !!deps.configEnv ||
-    deps.fileExists(path.join(deps.workdir, CI_CONFIG_FILE));
+  const hasFile = configFileInPlay(inputs, deps);
   // Without --fail-on, an older CLI would gate on its own default (critical) and never read the file: weaker
   // than the file asks, without a word. Stop before the upload instead.
   if (hasFile && readsNoConfigFile(inputs.cliVersion)) {
