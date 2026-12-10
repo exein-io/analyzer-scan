@@ -347,6 +347,38 @@ function gatedSeverities(failOn: FailOn): Severity[] {
 
 const SEVERITY_ROWS = [...FAIL_ON_SEVERITIES, 'unknown'] as const;
 
+/**
+ * The table's Blocks column under `failOn`: per severity, the CVEs that fail the gate, and a note that says
+ * what they are. None for `none`, where nothing blocks, or for `fix-now` without a split by severity.
+ */
+function blocksColumn(
+  failOn: FailOn,
+  fixNow: FixNow | undefined,
+):
+  | { cell: (s: (typeof SEVERITY_ROWS)[number], reachableOrUnresolved: number) => string; note: string }
+  | undefined {
+  const bold = (n: number): string => (n > 0 ? `**${n}**` : '0');
+  if (failOn === 'none') {
+    return undefined;
+  }
+  if (failOn === 'fix-now') {
+    if (!fixNow || !SEVERITY_ROWS.some((s) => typeof fixNow[s] === 'number')) {
+      return undefined;
+    }
+    return {
+      cell: (s) => bold(fixNow[s] ?? 0),
+      note: 'Blocks: the fix-now CVEs, the ones that fail the gate at fail-on `fix-now`.',
+    };
+  }
+  const gated = new Set<string>(gatedSeverities(failOn));
+  return {
+    cell: (s, n) => (gated.has(s) ? bold(n) : '–'),
+    note:
+      `Blocks: the reachable and unresolved CVEs, the ones that fail the gate at fail-on \`${failOn}\`. ` +
+      `– marks a severity below \`${failOn}\`, which never blocks.`,
+  };
+}
+
 function capitalize(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
@@ -504,18 +536,20 @@ export function renderSummary(report: GateReport, object?: string, context: Summ
   }
   lines.push(scanLine);
   if (counts) {
-    const gated = new Set<string>(gatedSeverities(failOn));
+    const blocks = blocksColumn(failOn, reportFixNow(report));
     lines.push(
       '',
-      '| Severity | All | Reachable | Unreachable | Unresolved | Blocking |',
-      '|---|---:|---:|---:|---:|---:|',
+      `| Severity | All | Reachable | Unreachable | Unresolved |${blocks ? ' Blocks |' : ''}`,
+      `|---|---:|---:|---:|---:|${blocks ? '---:|' : ''}`,
       ...SEVERITY_ROWS.map((s) => {
         const t = counts[s];
-        const blocks = t.reachable + t.unresolved;
-        const cell = !gated.has(s) ? 'not gated' : blocks > 0 ? `**${blocks}**` : '0';
-        return `| ${capitalize(s)} | ${t.all} | ${t.reachable} | ${t.unreachable} | ${t.unresolved} | ${cell} |`;
+        const cell = blocks ? ` ${blocks.cell(s, t.reachable + t.unresolved)} |` : '';
+        return `| ${capitalize(s)} | ${t.all} | ${t.reachable} | ${t.unreachable} | ${t.unresolved} |${cell}`;
       }),
     );
+    if (blocks) {
+      lines.push('', blocks.note);
+    }
     if (ignored.length > 0) {
       lines.push('', 'The table counts every CVE, before the ignore list.');
     }

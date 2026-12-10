@@ -484,7 +484,9 @@ describe('gate: true', () => {
       for (const md of [r.summaries[0], r.comments[0].body]) {
         assert.ok(md.includes('Fix now: **2** CVEs are reachable and dangerous'));
         assert.ok(md.includes(': 2 high.'));
-        assert.ok(md.includes('| High | 2 | 2 | 0 | 0 | not gated |'));
+        assert.ok(md.includes('| High | 2 | 2 | 0 | 0 | **2** |'));
+        assert.ok(md.includes('| Critical | 0 | 0 | 0 | 0 | 0 |'));
+        assert.ok(md.includes('Blocks: the fix-now CVEs'));
       }
     });
 
@@ -743,8 +745,10 @@ describe('gate: true', () => {
       assert.ok(r.summaries[0].includes("fail-on `none`: report only, CVEs don't fail the step."));
     });
 
-    it('shows the counts per severity, none of them gated', () => {
-      assert.ok(r.summaries[0].includes('| Critical | 3 | 1 | 1 | 1 | not gated |'));
+    it('shows the counts per severity, with no Blocks column', () => {
+      assert.ok(r.summaries[0].includes('| Severity | All | Reachable | Unreachable | Unresolved |\n'));
+      assert.ok(r.summaries[0].includes('| Critical | 3 | 1 | 1 | 1 |\n'));
+      assert.ok(!r.summaries[0].includes('Blocks'));
     });
   });
 
@@ -1247,13 +1251,15 @@ describe('renderSummary', () => {
         '',
         `Scan [${SCAN_ID}](${SCAN_URL}), status \`success\`. Classification \`settled\`, checked at 2026-11-05T10:00:00Z.`,
         '',
-        '| Severity | All | Reachable | Unreachable | Unresolved | Blocking |',
+        '| Severity | All | Reachable | Unreachable | Unresolved | Blocks |',
         '|---|---:|---:|---:|---:|---:|',
         '| Critical | 0 | 0 | 0 | 0 | 0 |',
-        '| High | 1 | 1 | 0 | 0 | not gated |',
-        '| Medium | 0 | 0 | 0 | 0 | not gated |',
-        '| Low | 0 | 0 | 0 | 0 | not gated |',
-        '| Unknown | 0 | 0 | 0 | 0 | not gated |',
+        '| High | 1 | 1 | 0 | 0 | – |',
+        '| Medium | 0 | 0 | 0 | 0 | – |',
+        '| Low | 0 | 0 | 0 | 0 | – |',
+        '| Unknown | 0 | 0 | 0 | 0 | – |',
+        '',
+        'Blocks: the reachable and unresolved CVEs, the ones that fail the gate at fail-on `critical`. – marks a severity below `critical`, which never blocks.',
         '',
       ].join('\n'),
     );
@@ -1402,7 +1408,9 @@ describe('renderSummary', () => {
   it('says a fix-now gate passed with no fix-now CVE', () => {
     const md = renderSummary(report({ 'fail-on': 'fix-now', 'fix-now': 0 }));
     assert.ok(md.includes('\nNo fix-now CVE blocks at fail-on `fix-now`.\n'));
-    assert.ok(md.includes('| Critical | 0 | 0 | 0 | 0 | not gated |'));
+    // The top-level total has no split by severity, so the table has no Blocks column.
+    assert.ok(md.includes('| Critical | 0 | 0 | 0 | 0 |\n'));
+    assert.ok(!md.includes('Blocks'));
   });
 
   it('reads the top-level fix-now of the gate report when the counts have none', () => {
