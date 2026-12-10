@@ -89,7 +89,7 @@ Outcomes:
 | Failed: blocking CVEs, a scan that ended `error` or `canceled`, or a missing SBOM or VEX | fails. Outputs and summary are set |
 | No decision: bad API key, refused upload, timeout, or no fix-now count from the server | fails with the CLI's error. `scan-id` is set once the scan exists |
 
-The job summary shows CVE counts per severity, which counts block, and a link to the scan.
+The job summary shows CVE counts per severity, which of them block (no Blocks column at `fail-on: none`, or at `fix-now` when the server sends no split by severity), and a link to the scan.
 
 A large image can take hours to analyze. `timeout` (default `1h`) counts from the start of the step. Set the job's `timeout-minutes` above it. A gate that times out prints the scan id so a later run can gate that scan.
 

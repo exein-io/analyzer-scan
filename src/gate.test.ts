@@ -1259,7 +1259,7 @@ describe('renderSummary', () => {
         '| Low | 0 | 0 | 0 | 0 | – |',
         '| Unknown | 0 | 0 | 0 | 0 | – |',
         '',
-        'Blocks: the reachable and unresolved CVEs, the ones that fail the gate at fail-on `critical`. – marks a severity below `critical`, which never blocks.',
+        'Blocks: the reachable and unresolved CVEs, the ones that fail the gate at fail-on `critical`. – marks a severity that never blocks at fail-on `critical`.',
         '',
       ].join('\n'),
     );
@@ -1403,6 +1403,28 @@ describe('renderSummary', () => {
   it('reads the fix-now count in snake case too, and says none', () => {
     const md = renderSummary(report({ 'cve-counts': counts({ fix_now: 0 }) }));
     assert.ok(md.includes('\nFix now: 0 CVEs are reachable'));
+  });
+
+  it('shows no fix-now CVE in the Blocks column when the total is none', () => {
+    const md = renderSummary(
+      report({ 'fail-on': 'fix-now', 'cve-counts': counts({ 'fix-now': { total: 0, high: 1 } }) }),
+    );
+    assert.ok(md.includes('| High | 0 | 0 | 0 | 0 | 0 |\n'), md);
+    assert.ok(md.includes('Blocks: the fix-now CVEs'), md);
+  });
+
+  it('has no Blocks column when the fix-now split leaves out part of the total', () => {
+    const md = renderSummary(
+      report({ 'fail-on': 'fix-now', 'cve-counts': counts({ 'fix-now': { total: 3, high: 1 } }) }),
+    );
+    assert.ok(md.includes(': 1 high.\n'), md);
+    assert.ok(!md.includes('Blocks'), md);
+  });
+
+  it('marks unknown as never blocking, not as below fail-on, at fail-on `low`', () => {
+    const md = renderSummary(report({ 'fail-on': 'low' }));
+    assert.ok(md.includes('| Unknown | 0 | 0 | 0 | 0 | – |\n'), md);
+    assert.ok(md.includes('– marks a severity that never blocks at fail-on `low`.'), md);
   });
 
   it('says a fix-now gate passed with no fix-now CVE', () => {
@@ -1707,7 +1729,9 @@ describe('renderSummary with a config file', () => {
 
   it('keeps the raw table, and says it counts before the ignore list', () => {
     assert.ok(md.includes('| High | 1 | 1 | 0 | 0 | **1** |'));
-    assert.ok(md.includes('The table counts every CVE, before the ignore list.'));
+    assert.ok(
+      md.includes('The table counts every CVE, before the ignore list, so Blocks can count CVEs it cleared.'),
+    );
   });
 
   it('names the flag and the default as sources', () => {

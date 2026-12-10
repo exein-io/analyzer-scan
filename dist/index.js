@@ -32943,16 +32943,22 @@ function blocksColumn(failOn, fixNow) {
         if (!fixNow || !SEVERITY_ROWS.some((s) => typeof fixNow[s] === 'number')) {
             return undefined;
         }
-        return {
-            cell: (s) => bold(fixNow[s] ?? 0),
-            note: 'Blocks: the fix-now CVEs, the ones that fail the gate at fail-on `fix-now`.',
-        };
+        const note = 'Blocks: the fix-now CVEs, the ones that fail the gate at fail-on `fix-now`.';
+        // A total of none wins over its split, as on the fix-now line.
+        if (fixNow.total === 0) {
+            return { cell: () => '0', note };
+        }
+        // A split that leaves out some of the total can't say which severity they are.
+        if (SEVERITY_ROWS.reduce((sum, s) => sum + (fixNow[s] ?? 0), 0) !== fixNow.total) {
+            return undefined;
+        }
+        return { cell: (s) => bold(fixNow[s] ?? 0), note };
     }
     const gated = new Set(gatedSeverities(failOn));
     return {
         cell: (s, n) => (gated.has(s) ? bold(n) : '–'),
         note: `Blocks: the reachable and unresolved CVEs, the ones that fail the gate at fail-on \`${failOn}\`. ` +
-            `– marks a severity below \`${failOn}\`, which never blocks.`,
+            `– marks a severity that never blocks at fail-on \`${failOn}\`.`,
     };
 }
 function capitalize(s) {
@@ -33088,7 +33094,7 @@ function renderSummary(report, object, context = {}) {
     }
     lines.push(scanLine);
     if (counts) {
-        const blocks = blocksColumn(failOn, reportFixNow(report));
+        const blocks = blocksColumn(failOn, fixNow);
         lines.push('', `| Severity | All | Reachable | Unreachable | Unresolved |${blocks ? ' Blocks |' : ''}`, `|---|---:|---:|---:|---:|${blocks ? '---:|' : ''}`, ...SEVERITY_ROWS.map((s) => {
             const t = counts[s];
             const cell = blocks ? ` ${blocks.cell(s, t.reachable + t.unresolved)} |` : '';
@@ -33098,7 +33104,7 @@ function renderSummary(report, object, context = {}) {
             lines.push('', blocks.note);
         }
         if (ignored.length > 0) {
-            lines.push('', 'The table counts every CVE, before the ignore list.');
+            lines.push('', `The table counts every CVE, before the ignore list${blocks ? ', so Blocks can count CVEs it cleared' : ''}.`);
         }
         if (counts.classification === 'not-applicable') {
             lines.push('', 'This scan has no reachability classification, so each of its CVEs counts as unresolved.');
