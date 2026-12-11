@@ -45,7 +45,7 @@ export function issueBody(key: string, report: string | undefined, build: string
     return whole;
   }
   const more = (hidden: number) =>
-    `… and ${hidden} more, left out to fit an issue${scanUrl ? `: [the scan](${scanUrl}) lists every CVE` : ''}.`;
+    `… and ${hidden} more${scanUrl ? `: [the scan](${scanUrl}) lists every CVE` : ''}.`;
   const fits = fitRows(
     (rows) => frame(capTables(text, rows, more)),
     longestTable(text),

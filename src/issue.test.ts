@@ -264,11 +264,7 @@ describe('issueBody', () => {
     assert.ok(body.includes('| Critical | 2000 |'), 'the counts after the list stay');
     const shown = (body.match(/^\| CVE-2024-/gm) ?? []).length;
     assert.ok(shown > 0 && shown < 2000);
-    assert.ok(
-      body.includes(
-        `… and ${2000 - shown} more, left out to fit an issue: [the scan](https://scan) lists every CVE.`,
-      ),
-    );
+    assert.ok(body.includes(`… and ${2000 - shown} more: [the scan](https://scan) lists every CVE.`));
   });
 
   it('cuts a long report to fit an issue, never inside a character', () => {

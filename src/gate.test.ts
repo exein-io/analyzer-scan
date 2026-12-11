@@ -1546,11 +1546,11 @@ describe('renderSummary', () => {
     );
   });
 
-  it("says under a severity rule that the fix-now CVEs don't fail the gate, without bold", () => {
+  it('says under a severity rule that fix-now is not the rule, without bold', () => {
     const md = renderSummary(report({ 'fail-on': 'high', 'cve-counts': counts({ 'fix-now': 2 }) }));
     assert.ok(
       md.includes(
-        "\nFix now: 2 CVEs are reachable and dangerous (in CISA KEV or above the EPSS threshold). They don't fail the gate at fail-on `high`.\n",
+        "\nFix now: 2 CVEs are reachable and dangerous (in CISA KEV or above the EPSS threshold). fail-on `high` doesn't gate on fix-now.\n",
       ),
       md,
     );
@@ -1559,13 +1559,13 @@ describe('renderSummary', () => {
 
   it('says it of a single fix-now CVE, and of fail-on `none`', () => {
     const md = renderSummary(report({ 'fail-on': 'none', 'fix-now': 1 }));
-    assert.ok(md.includes(". It doesn't fail the gate at fail-on `none`.\n"), md);
+    assert.ok(md.includes(". fail-on `none` doesn't gate on fix-now.\n"), md);
   });
 
   it('says nothing of the gate when no CVE is fix-now', () => {
     const md = renderSummary(report({ 'fail-on': 'high', 'fix-now': 0 }));
     assert.ok(md.includes('(in CISA KEV or above the EPSS threshold).\n'), md);
-    assert.ok(!md.includes("don't fail"), md);
+    assert.ok(!md.includes("doesn't gate on fix-now"), md);
   });
 
   it('shows the fix-now object of the v2 counts, with its split per severity', () => {
@@ -1614,7 +1614,7 @@ describe('renderSummary', () => {
         }),
       }),
     );
-    assert.ok(md.includes("(in CISA KEV or above the EPSS threshold): 2 high. They don't fail"));
+    assert.ok(md.includes('(in CISA KEV or above the EPSS threshold): 2 high. fail-on `'));
   });
 
   it('shows no split when the fix-now total is none', () => {

@@ -33239,11 +33239,10 @@ function renderSummary(report, object, context = {}, maxBytes = MAX_SUMMARY_BYTE
         const split = total > 0
             ? SEVERITY_ROWS.filter((sev) => (fixNow[sev] ?? 0) > 0).map((sev) => `${fixNow[sev]} ${sev}`)
             : [];
-        // Bold only where they fail the gate; under any other fail-on the line says they don't, as the CLI does.
+        // Bold only where fix-now is the rule; under any other fail-on the line says it isn't, as the CLI's
+        // "not gated" does. Not that they pass: a fix-now CVE at a gated severity is reachable, so it still blocks.
         const gates = failOn === 'fix-now';
-        const notGating = !gates && total > 0
-            ? ` ${total === 1 ? "It doesn't" : "They don't"} fail the gate at fail-on \`${failOn}\`.`
-            : '';
+        const notGating = !gates && total > 0 ? ` fail-on \`${failOn}\` doesn't gate on fix-now.` : '';
         lines.push(`Fix now: ${gates && total > 0 ? `**${total}**` : total} ${total === 1 ? 'CVE is' : 'CVEs are'} reachable and dangerous (in CISA KEV or above the EPSS threshold)${split.length > 0 ? `: ${split.join(', ')}` : ''}.${notGating}`, '');
     }
     if (comparison) {
@@ -33396,7 +33395,7 @@ function issueBody(key, report, build, scanUrl) {
     if (byteLength(whole) <= MAX_ISSUE_BODY_BYTES) {
         return whole;
     }
-    const more = (hidden) => `… and ${hidden} more, left out to fit an issue${scanUrl ? `: [the scan](${scanUrl}) lists every CVE` : ''}.`;
+    const more = (hidden) => `… and ${hidden} more${scanUrl ? `: [the scan](${scanUrl}) lists every CVE` : ''}.`;
     const fits = fitRows((rows) => frame(capTables(text, rows, more)), longestTable(text), MAX_ISSUE_BODY_BYTES);
     if (fits !== undefined) {
         return fits;
