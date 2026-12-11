@@ -5,9 +5,15 @@ import * as path from 'path';
 import { spawnCli } from './analyzer.js';
 import { installAnalyzerCli } from './cli.js';
 import { prCommenter, pullRequestHeadSha } from './comment.js';
-import { runMode, type Deps } from './gate.js';
+import { configFileInPlay, runMode, type Deps } from './gate.js';
 import { parseGateOutputs, parseInputs, parsePrComment } from './inputs.js';
-import { defaultMarkdownPath, gateOutputs, scanVersion } from './outputs.js';
+import {
+  cveListHeldBack,
+  defaultMarkdownPath,
+  gateOutputs,
+  privateRepository,
+  scanVersion,
+} from './outputs.js';
 
 function readEventPayload(): unknown {
   const file = process.env.GITHUB_EVENT_PATH;
@@ -40,12 +46,22 @@ async function main() {
             setSecret: core.setSecret,
           })
         : undefined;
+    // Where the action and the CLI look for exein-ci-config.toml: the CLI runs here too.
+    const configLookup = {
+      workdir: process.cwd(),
+      fileExists: fs.existsSync,
+      ...(process.env.ANALYZER_CI_CONFIG ? { configEnv: process.env.ANALYZER_CI_CONFIG } : {}),
+    };
     // The issue and the reports commit, also only from the gate.
     let outputs: ReturnType<typeof gateOutputs>;
+    // Only the gate lists CVEs.
+    let heldBack: Deps['cveListHeldBack'] = async () => undefined;
     if (inputs.mode === 'gate') {
       const wanted = parseGateOutputs(core.getInput);
+      const privateRepo = privateRepository({ payload, env: process.env, getInput: core.getInput });
+      heldBack = cveListHeldBack(wanted.publicCveList, process.env.GITHUB_REPOSITORY ?? '', privateRepo);
       const tempDir = path.join(process.env.RUNNER_TEMP || os.tmpdir(), `exein-analyzer-gate-${process.pid}`);
-      const markdown = defaultMarkdownPath(inputs, wanted, tempDir);
+      const markdown = defaultMarkdownPath(inputs, wanted, configFileInPlay(inputs, configLookup), tempDir);
       if (markdown) {
         inputs.markdown = markdown;
       }
@@ -60,6 +76,7 @@ async function main() {
         ...(inputs.junit ? { junit: inputs.junit } : {}),
         version: scanVersion('scanId' in inputs.target ? {} : inputs.target, process.env, payload),
         tempDir,
+        privateRepo,
       });
     }
 
@@ -73,14 +90,19 @@ async function main() {
           await core.summary.addRaw(markdown).write();
         }
       },
-      // The CLI runs here too, so it finds exein-ci-config.toml where the action looks for it.
-      workdir: process.cwd(),
-      fileExists: fs.existsSync,
-      ...(process.env.ANALYZER_CI_CONFIG ? { configEnv: process.env.ANALYZER_CI_CONFIG } : {}),
+      ...configLookup,
+      readText: (file) => {
+        try {
+          return fs.readFileSync(file, 'utf8');
+        } catch {
+          return undefined;
+        }
+      },
       now: Date.now,
       setFailed: core.setFailed,
       ...(prComment ? { prComment } : {}),
       ...(outputs ? { gateOutputs: outputs } : {}),
+      cveListHeldBack: heldBack,
     };
 
     await runMode(inputs, deps);

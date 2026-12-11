@@ -107,6 +107,7 @@ const OUTPUTS: GateOutputsInputs = {
   commitReports: true,
   reportsBranch: 'exein-reports',
   publicReports: false,
+  publicCveList: false,
 };
 
 const ENV: NodeJS.ProcessEnv = {

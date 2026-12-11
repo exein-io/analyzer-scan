@@ -32057,7 +32057,7 @@ function parsePrComment(getInput) {
 const DEFAULT_ISSUE_LABEL = 'exein-gate';
 /** The branch `commit-reports` pushes to when `reports-branch` is empty. */
 const DEFAULT_REPORTS_BRANCH = 'exein-reports';
-/** `issue-on-fail`, `commit-reports` and the inputs that go with them. Read only by the gate. */
+/** `issue-on-fail`, `commit-reports`, `public-cve-list` and the inputs that go with them. Read only by the gate. */
 function parseGateOutputs(getInput) {
     return {
         issueOnFail: parseBoolean(getInput, 'issue-on-fail', false),
@@ -32066,6 +32066,7 @@ function parseGateOutputs(getInput) {
         commitReports: parseBoolean(getInput, 'commit-reports', false),
         reportsBranch: getInput('reports-branch').trim() || DEFAULT_REPORTS_BRANCH,
         publicReports: parseBoolean(getInput, 'public-reports', false),
+        publicCveList: parseBoolean(getInput, 'public-cve-list', false),
     };
 }
 
@@ -32679,7 +32680,116 @@ function prCommenter({ enabled, payload, env, getInput, log, setSecret, fetch, }
     };
 }
 
+;// CONCATENATED MODULE: ./src/fit.ts
+/**
+ * Fitting Markdown into GitHub's limits: a comment or an issue takes at most 65,536 characters, a step summary
+ * 1 MiB. Budgets count UTF-8 bytes, never fewer than the characters GitHub counts, so a body within its budget
+ * in bytes is within the limit in characters too.
+ */
+/** The size of `s` in UTF-8 bytes. */
+function byteLength(s) {
+    return Buffer.byteLength(s, 'utf8');
+}
+/** `s` cut to at most `maxBytes` UTF-8 bytes, never inside a character. */
+function cutToBytes(s, maxBytes) {
+    if (byteLength(s) <= maxBytes) {
+        return s;
+    }
+    // A character cut in two decodes as U+FFFD at the end, which is dropped.
+    return Buffer.from(s, 'utf8').subarray(0, Math.max(0, maxBytes)).toString('utf8').replace(/�$/, '');
+}
+/** The headings of the sections whose tables list CVEs, as the CLI's report.md names them, at `##` or `###`. */
+const LIST_SECTION = /^#{2,3} (Blocking CVEs|New CVE findings|Ignored by)/;
+/** The CLI's own line under a table it cut at its 100 rows: `The first 100 of 2000 … are listed…`. */
+const CLI_FIRST_OF = /^The first \d+ of (\d+) /;
+/**
+ * The tables of the CVE lists in `markdown` (the sections `Blocking CVEs…`, `New CVE findings…` and
+ * `Ignored by…`), each cut to its first `maxRows` rows. Under a table that lost rows, or that the CLI had
+ * already cut, `more(hidden)` says how many are left out: the CLI's `The first X of Y` line gives the total,
+ * and is replaced. Every other part of `markdown` stays as it is.
+ */
+function capTables(markdown, maxRows, more) {
+    return markdown
+        .split(/\n(?=#{2,3} )/)
+        .map((section) => (LIST_SECTION.test(section) ? capSection(section, maxRows, more) : section))
+        .join('\n');
+}
+/** The number of rows of the longest table in `markdown`: as many as `capTables` can keep. */
+function longestTable(markdown) {
+    let longest = 0;
+    let rows = -2;
+    for (const line of markdown.split('\n')) {
+        rows = line.startsWith('|') ? rows + 1 : -2;
+        longest = Math.max(longest, rows);
+    }
+    return longest;
+}
+function capSection(section, maxRows, more) {
+    const lines = section.split('\n');
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+        const isTable = lines[i].startsWith('|') && /^\|(\s*:?-+:?\s*\|)+\s*$/.test(lines[i + 1] ?? '');
+        if (!isTable) {
+            out.push(lines[i]);
+            i++;
+            continue;
+        }
+        out.push(lines[i], lines[i + 1]);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].startsWith('|')) {
+            rows.push(lines[i]);
+            i++;
+        }
+        // The CLI's own count, after one blank line, of a list it cut.
+        let total = rows.length;
+        const cliTotal = lines[i] === '' ? CLI_FIRST_OF.exec(lines[i + 1] ?? '') : null;
+        if (cliTotal) {
+            total = Math.max(total, Number(cliTotal[1]));
+            i += 2;
+        }
+        const shown = rows.slice(0, Math.max(0, maxRows));
+        if (shown.length > 0) {
+            out.push(...shown);
+        }
+        else {
+            // No rows: no table, as a header alone reads as an empty list.
+            out.splice(out.length - 2, 2);
+        }
+        if (total > shown.length) {
+            out.push(...(shown.length > 0 ? [''] : []), more(total - shown.length));
+        }
+    }
+    return out.join('\n');
+}
+/**
+ * `render(rows)` with the most rows, from `maxRows` down to 0, whose size is within `maxBytes`; undefined when
+ * not even `render(0)` fits. `render` must grow with `rows`.
+ */
+function fitRows(render, maxRows, maxBytes) {
+    const full = render(maxRows);
+    if (byteLength(full) <= maxBytes) {
+        return full;
+    }
+    let fits;
+    let [low, high] = [0, maxRows - 1];
+    while (low <= high) {
+        const mid = Math.floor((low + high) / 2);
+        const text = render(mid);
+        if (byteLength(text) <= maxBytes) {
+            fits = text;
+            low = mid + 1;
+        }
+        else {
+            high = mid - 1;
+        }
+    }
+    return fits;
+}
+
 ;// CONCATENATED MODULE: ./src/gate.ts
+
 
 
 
@@ -32763,6 +32873,10 @@ function readsNoConfigFile(cliVersion) {
     const [major, minor] = [Number(m[1]), Number(m[2])];
     return major < 1 || (major === 1 && minor < 2);
 }
+/** Whether the CLI reads a config file: the `config` input, `ANALYZER_CI_CONFIG`, or one in the workspace. */
+function configFileInPlay(inputs, deps) {
+    return !!inputs.config || !!deps.configEnv || deps.fileExists(external_path_namespaceObject.join(deps.workdir, CI_CONFIG_FILE));
+}
 /**
  * The config file and `fail-on` of the gate. A `config` input that names no file throws. With no `fail-on` input
  * and no config file (the input, `ANALYZER_CI_CONFIG`, or `exein-ci-config.toml` in the workspace), the action
@@ -32778,9 +32892,7 @@ function resolveGateConfig(inputs, deps) {
         }
         resolved.config = file;
     }
-    const hasFile = resolved.config !== undefined ||
-        !!deps.configEnv ||
-        deps.fileExists(external_path_namespaceObject.join(deps.workdir, CI_CONFIG_FILE));
+    const hasFile = configFileInPlay(inputs, deps);
     // Without --fail-on, an older CLI would gate on its own default (critical) and never read the file: weaker
     // than the file asks, without a word. Stop before the upload instead.
     if (hasFile && readsNoConfigFile(inputs.cliVersion)) {
@@ -32885,10 +32997,28 @@ async function runGate(inputs, deps) {
                 deps.setOutput(output, file);
             }
         }
-        const context = { failOnByAction: !inputs.failOn && gateConfig.failOn !== undefined };
+        // A failed gate names its CVEs: in the build log, the job summary and the comment.
+        const markdownPath = report['markdown-path'];
+        // The new CVE findings only when some of them block: a gate that failed on fail-on alone has none.
+        const blocked = !report.passed && markdownPath
+            ? blockedSections(deps.readText?.(markdownPath) ?? '', (comparison?.blockingNew ?? 0) > 0)
+            : '';
+        // In a public repository, as the issue and the reports branch, only with public-cve-list: else the counts
+        // and the scan's link.
+        const heldBack = blocked || readIgnored(report).length > 0 ? await deps.cveListHeldBack() : undefined;
+        if (heldBack) {
+            deps.log.info(`${heldBack}: the scan lists them, ${report.url}`);
+        }
+        else if (blocked) {
+            deps.log.info(blocked);
+        }
+        const context = {
+            failOnByAction: !inputs.failOn && gateConfig.failOn !== undefined,
+            ...(heldBack ? { heldBack } : blocked ? { blocked } : {}),
+        };
         await deps.writeSummary(renderSummary(report, undefined, context));
         key ??= report['object-id'];
-        await deps.prComment?.(key, renderSummary(report, key, context));
+        await deps.prComment?.(key, renderSummary(report, key, context, MAX_COMMENT_SUMMARY_BYTES));
         await deps.gateOutputs?.(key, report);
         return report;
     }
@@ -32930,6 +33060,37 @@ function gatedSeverities(failOn) {
     return FAIL_ON_SEVERITIES.slice(0, FAIL_ON_SEVERITIES.indexOf(failOn) + 1);
 }
 const SEVERITY_ROWS = [...FAIL_ON_SEVERITIES, 'unknown'];
+/**
+ * The table's Blocks column under `failOn`: per severity, the CVEs that fail the gate, and a note that says
+ * what they are. None for `none`, where nothing blocks, or for `fix-now` without a split by severity.
+ */
+function blocksColumn(failOn, fixNow) {
+    const bold = (n) => (n > 0 ? `**${n}**` : '0');
+    if (failOn === 'none') {
+        return undefined;
+    }
+    if (failOn === 'fix-now') {
+        if (!fixNow || !SEVERITY_ROWS.some((s) => typeof fixNow[s] === 'number')) {
+            return undefined;
+        }
+        const note = 'Blocks: the fix-now CVEs, the ones that fail the gate at fail-on `fix-now`.';
+        // A total of none wins over its split, as on the fix-now line.
+        if (fixNow.total === 0) {
+            return { cell: () => '0', note };
+        }
+        // A split that leaves out some of the total can't say which severity they are.
+        if (SEVERITY_ROWS.reduce((sum, s) => sum + (fixNow[s] ?? 0), 0) !== fixNow.total) {
+            return undefined;
+        }
+        return { cell: (s) => bold(fixNow[s] ?? 0), note };
+    }
+    const gated = new Set(gatedSeverities(failOn));
+    return {
+        cell: (s, n) => (gated.has(s) ? bold(n) : '–'),
+        note: `Blocks: the reachable and unresolved CVEs, the ones that fail the gate at fail-on \`${failOn}\`. ` +
+            `– marks a severity that fail-on \`${failOn}\` doesn't gate.`,
+    };
+}
 function capitalize(s) {
     return s.charAt(0).toUpperCase() + s.slice(1);
 }
@@ -32946,6 +33107,28 @@ function reportFixNow(report) {
     const topLevel = report['fix-now'];
     return ((counts ? fixNowCount(counts) : undefined) ??
         (typeof topLevel === 'number' ? { total: topLevel } : undefined));
+}
+/** The most rows of each CVE table in the job summary and the comment; the scan lists every CVE. */
+const MAX_CVE_ROWS = 25;
+/** The job summary's budget in bytes: GitHub takes at most 1 MiB of a step's summary. */
+const MAX_SUMMARY_BYTES = 1_000_000;
+/**
+ * The comment's budget in bytes, below the 65,536 characters GitHub takes in a comment, with room for the
+ * comment's marker and footer. `commentBody` still cuts the whole comment to the limit.
+ */
+const MAX_COMMENT_SUMMARY_BYTES = 60_000;
+/**
+ * The sections of the CLI's report.md that name the CVEs that failed the gate (`## Blocking CVEs…` and
+ * `## New CVE findings…`, left out without `withNew`), each heading one level down to sit under the summary's own.
+ * Empty when it has none.
+ */
+function blockedSections(markdown, withNew = true) {
+    const heading = withNew ? /^## (Blocking CVEs|New CVE findings)/ : /^## Blocking CVEs/;
+    return markdown
+        .split(/\n(?=## )/)
+        .filter((section) => heading.test(section))
+        .map((section) => `#${section.trim()}`)
+        .join('\n\n');
 }
 /** The config file's name, as the report gives its path; `exein-ci-config.toml` when it gives none. */
 function configName(report) {
@@ -32982,28 +33165,38 @@ function cell(s) {
 function ignoredCount(ignored) {
     return new Set(ignored.map((e) => e.id)).size;
 }
-/** The ignored CVEs, folded: a table of each with its reason, expiry and components. */
-function renderIgnored(ignored, file) {
+/** The ignored CVEs, folded: a table of the first `rows` with their reason, expiry and components. */
+function renderIgnored(ignored, file, rows) {
     const count = ignoredCount(ignored);
+    const shown = ignored.slice(0, Math.max(0, rows));
+    // In CVEs, as the count above: a CVE ignored under both rules has two rows.
+    const hidden = count - ignoredCount(shown);
     return [
         '<details>',
         `<summary>${count} ${count === 1 ? 'CVE' : 'CVEs'} ignored by ${htmlText(file)}</summary>`,
         '',
-        '| CVE | Reason | Expires | Components | Rule |',
-        '|---|---|---|---|---|',
-        ...ignored.map((e) => 
+        ...(shown.length > 0 ? ['| CVE | Reason | Expires | Components | Rule |', '|---|---|---|---|---|'] : []),
+        ...shown.map((e) => 
         // <code>, not a code span: a code span shows a backslash escape as written, so `\\` would show doubled.
         `| <code>${cell(e.id)}</code> | ${cell(e.reason)} | ${cell(e.expires)} | ` +
             `${e.components.length > 0 ? cell(e.components.join(', ')) : 'all'} | ${cell(e.rule)} |`),
+        ...(hidden > 0
+            ? [...(shown.length > 0 ? [''] : []), `… and ${hidden} more: ${codeSpan(file)} lists them all.`]
+            : []),
         '',
         '</details>',
     ];
 }
 /**
- * The job summary: the decision and why, and a table of the counts per severity. With `object`, the comment
- * on the pull request, whose heading names the object, as a workflow may gate several.
+ * The job summary: the decision and why, the fix-now line, the scan and a table of the counts per severity, then
+ * the CVEs that failed the gate and the ignored ones, each list cut to `MAX_CVE_ROWS`, or the line that says why
+ * they are held back (`SummaryContext.heldBack`). With `object`, the comment on the pull request, whose heading
+ * names the object, as a workflow may gate several.
+ *
+ * At most `maxBytes`: a summary over it lists fewer CVEs, down to none, so a long list never pushes out the
+ * decision. Only a decision that alone is over it is cut.
  */
-function renderSummary(report, object, context = {}) {
+function renderSummary(report, object, context = {}, maxBytes = MAX_SUMMARY_BYTES) {
     const failOn = report['fail-on'];
     const counts = report['cve-counts'];
     const ignored = readIgnored(report);
@@ -33025,7 +33218,7 @@ function renderSummary(report, object, context = {}) {
         lines.push(`No CVEs at fail-on \`${failOn}\` or above are reachable or unresolved.`, '');
     }
     if (report.failures.length > 0) {
-        lines.push(...report.failures.map((f) => `- ${f}`), '');
+        lines.push('**Why the gate failed**', '', ...report.failures.map((f) => `- ${f}`), '');
     }
     const source = failOnSource(report, context);
     if (source) {
@@ -33046,7 +33239,12 @@ function renderSummary(report, object, context = {}) {
         const split = total > 0
             ? SEVERITY_ROWS.filter((sev) => (fixNow[sev] ?? 0) > 0).map((sev) => `${fixNow[sev]} ${sev}`)
             : [];
-        lines.push(`Fix now: ${total > 0 ? `**${total}**` : '0'} ${total === 1 ? 'CVE is' : 'CVEs are'} reachable and dangerous (in CISA KEV or above the EPSS threshold)${split.length > 0 ? `: ${split.join(', ')}` : ''}.`, '');
+        // Bold only where they fail the gate; under any other fail-on the line says they don't, as the CLI does.
+        const gates = failOn === 'fix-now';
+        const notGating = !gates && total > 0
+            ? ` ${total === 1 ? "It doesn't" : "They don't"} fail the gate at fail-on \`${failOn}\`.`
+            : '';
+        lines.push(`Fix now: ${gates && total > 0 ? `**${total}**` : total} ${total === 1 ? 'CVE is' : 'CVEs are'} reachable and dangerous (in CISA KEV or above the EPSS threshold)${split.length > 0 ? `: ${split.join(', ')}` : ''}.${notGating}`, '');
     }
     if (comparison) {
         lines.push(renderComparisonLine(comparison), '');
@@ -33063,15 +33261,17 @@ function renderSummary(report, object, context = {}) {
     }
     lines.push(scanLine);
     if (counts) {
-        const gated = new Set(gatedSeverities(failOn));
-        lines.push('', '| Severity | All | Reachable | Unreachable | Unresolved | Blocking |', '|---|---:|---:|---:|---:|---:|', ...SEVERITY_ROWS.map((s) => {
+        const blocks = blocksColumn(failOn, fixNow);
+        lines.push('', `| Severity | All | Reachable | Unreachable | Unresolved |${blocks ? ' Blocks |' : ''}`, `|---|---:|---:|---:|---:|${blocks ? '---:|' : ''}`, ...SEVERITY_ROWS.map((s) => {
             const t = counts[s];
-            const blocks = t.reachable + t.unresolved;
-            const cell = !gated.has(s) ? 'not gated' : blocks > 0 ? `**${blocks}**` : '0';
-            return `| ${capitalize(s)} | ${t.all} | ${t.reachable} | ${t.unreachable} | ${t.unresolved} | ${cell} |`;
+            const cell = blocks ? ` ${blocks.cell(s, t.reachable + t.unresolved)} |` : '';
+            return `| ${capitalize(s)} | ${t.all} | ${t.reachable} | ${t.unreachable} | ${t.unresolved} |${cell}`;
         }));
+        if (blocks) {
+            lines.push('', blocks.note);
+        }
         if (ignored.length > 0) {
-            lines.push('', 'The table counts every CVE, before the ignore list.');
+            lines.push('', `The table counts every CVE, before the ignore list${blocks ? ', so Blocks can count CVEs it cleared' : ''}.`);
         }
         if (counts.classification === 'not-applicable') {
             lines.push('', 'This scan has no reachability classification, so each of its CVEs counts as unresolved.');
@@ -33082,11 +33282,33 @@ function renderSummary(report, object, context = {}) {
         const why = report.warnings.length > 0 ? report.warnings.join('; ') : 'The PDF report is missing';
         lines.push('', `${why}. The gate does not need it.`);
     }
-    if (ignored.length > 0) {
-        // Last, so a comment cut in a long list still has the counts, the fix-now line and the scan above it.
-        lines.push('', ...renderIgnored(ignored, configName(report)));
+    // The lists last, so a cut never takes the decision, the counts or the scan's link.
+    const more = (hidden) => `… and ${hidden} more: [the scan](${report.url}) lists every CVE.`;
+    const render = (rows) => {
+        const lists = [];
+        if (context.heldBack) {
+            lists.push('', `${context.heldBack}: [the scan](${report.url}) lists them.`);
+        }
+        else {
+            if (context.blocked) {
+                lists.push('', capTables(context.blocked, rows, more));
+            }
+            if (ignored.length > 0) {
+                lists.push('', ...renderIgnored(ignored, configName(report), rows));
+            }
+        }
+        return [...lines, ...lists].join('\n') + '\n';
+    };
+    const fits = fitRows(render, MAX_CVE_ROWS, maxBytes);
+    if (fits !== undefined) {
+        return fits;
     }
-    return lines.join('\n') + '\n';
+    const cut = '\n\n(cut to fit: the build log has the whole decision)\n';
+    // A cut inside the folded list of ignored CVEs closes it, or the notice would fold away too.
+    const close = '\n\n</details>';
+    const kept = cutToBytes(render(0), maxBytes - byteLength(cut) - byteLength(close));
+    const open = (kept.match(/^<details>$/gm) ?? []).length > (kept.match(/^<\/details>$/gm) ?? []).length;
+    return kept + (open ? close : '') + cut;
 }
 /**
  * The comparison's line: `New critical/high: N against base scan …`, naming the severities at
@@ -33141,8 +33363,12 @@ function renderErrorSummary(message, link, object) {
  * on and closed when the gate passes, so each object has at most one open issue.
  */
 
-/** GitHub takes at most 65536 characters in an issue: the report is cut to this many bytes, as the shell does. */
-const MAX_ISSUE_REPORT_BYTES = 60_000;
+
+/**
+ * The issue's budget in bytes, below the 65,536 characters GitHub takes in an issue or its comment, measured on
+ * the whole body: marker, report and build line.
+ */
+const MAX_ISSUE_BODY_BYTES = 65_000;
 /**
  * The hidden first line of the issue of an object. A valid object key or id is written as it is;
  * anything else is percent-encoded, a hyphen before another hyphen too, so
@@ -33158,17 +33384,26 @@ function issueTitle(key) {
 /** The report's place in the issue when the gate wrote none. */
 const NO_REPORT = 'The gate wrote no report.md: see the build.';
 /**
- * The issue's body or comment: the marker, the report (cut to `MAX_ISSUE_REPORT_BYTES`), and the build's link.
+ * The issue's body or comment: the marker, the report, and the build's link, within `MAX_ISSUE_BODY_BYTES`.
+ * A report over it lists fewer CVEs in its tables, down to none, each with a line that says how many are left
+ * out and links `scanUrl`; only then is the report cut. The marker and the build's link always stay.
  * `report` undefined: the gate wrote no report.
  */
-function issueBody(key, report, build) {
-    let text = report ?? NO_REPORT;
-    if (Buffer.byteLength(text) > MAX_ISSUE_REPORT_BYTES) {
-        // A character cut in two decodes as U+FFFD, which is dropped.
-        const kept = Buffer.from(text).subarray(0, MAX_ISSUE_REPORT_BYTES).toString('utf8').replace(/�$/, '');
-        text = `${kept}\n\n(cut to fit an issue: report.md has the whole report)`;
+function issueBody(key, report, build, scanUrl) {
+    const frame = (text) => `${issueMarker(key)}\n\n${text.replace(/\n*$/, '\n')}\n---\nBuild: ${build}\n`;
+    const text = report ?? NO_REPORT;
+    const whole = frame(text);
+    if (byteLength(whole) <= MAX_ISSUE_BODY_BYTES) {
+        return whole;
     }
-    return `${issueMarker(key)}\n\n${text.replace(/\n*$/, '\n')}\n---\nBuild: ${build}\n`;
+    const more = (hidden) => `… and ${hidden} more${scanUrl ? `: [the scan](${scanUrl}) lists every CVE` : ''}.`;
+    const fits = fitRows((rows) => frame(capTables(text, rows, more)), longestTable(text), MAX_ISSUE_BODY_BYTES);
+    if (fits !== undefined) {
+        return fits;
+    }
+    const cut = '\n\n(cut to fit an issue: report.md has the whole report)';
+    const room = MAX_ISSUE_BODY_BYTES - byteLength(frame(cut));
+    return frame(cutToBytes(capTables(text, 0, more), room) + cut);
 }
 /** The most pages of open issues read: 10 pages of 100. */
 const MAX_ISSUE_PAGES = 10;
@@ -33469,12 +33704,15 @@ function anyOn(outputs) {
     return outputs.issueOnFail || outputs.commitReports;
 }
 /**
- * Where the gate writes its Markdown report for the issue and the reports commit when the `markdown` input is empty: a file of its own
- * under `tempDir`. Undefined when the input is set, when no step needs it, or for a CLI older than v1.2.0, which
- * refuses `--markdown`: the issue then says the gate wrote no report, and the commit has none.
+ * Where the gate writes its Markdown report when the `markdown` input is empty: a file of its own under `tempDir`,
+ * for the issue, the reports commit, and the blocking CVEs the summary and the comment list. Undefined when the
+ * input is set, or for a CLI older than v1.2.0, which refuses `--markdown`: the issue then says the gate wrote no
+ * report, the commit has none, and the summary lists no CVEs. Also undefined with a config file when neither the
+ * issue nor the reports commit is on, as `--markdown` would override the file's `[report] markdown`: the summary
+ * then reads the CLI's `markdown-path`, filled from the file when it names one.
  */
-function defaultMarkdownPath(inputs, outputs, tempDir) {
-    if (inputs.markdown || !anyOn(outputs) || readsNoConfigFile(inputs.cliVersion)) {
+function defaultMarkdownPath(inputs, outputs, hasConfigFile, tempDir) {
+    if (inputs.markdown || (hasConfigFile && !anyOn(outputs)) || readsNoConfigFile(inputs.cliVersion)) {
         return undefined;
     }
     return external_path_namespaceObject.join(tempDir, 'report.md');
@@ -33509,6 +33747,43 @@ async function repositoryIsPrivate(payload, read) {
     catch {
         return undefined;
     }
+}
+function githubApiUrl(env) {
+    return (env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
+}
+/**
+ * `repositoryIsPrivate` for the step's repository, asked once: GitHub's API with `github-token` when the event
+ * payload does not say.
+ */
+function privateRepository(ctx) {
+    const { env } = ctx;
+    const apiUrl = githubApiUrl(env);
+    let isPrivate;
+    return () => (isPrivate ??= repositoryIsPrivate(ctx.payload, async () => {
+        if (!tokenMayGo(apiUrl, env)) {
+            throw new Error(httpsWarning(apiUrl, 'not asked'));
+        }
+        return githubRequest(ctx.getInput('github-token'), ctx.fetch)('GET', `${apiUrl}/repos/${env.GITHUB_REPOSITORY ?? ''}`);
+    }));
+}
+/**
+ * `Deps.cveListHeldBack`: in a public repository, or one whose visibility can't be read, why the job summary, the
+ * pull request comment and the build log name no CVE, unless `public-cve-list` is on. Undefined in a private
+ * repository, or with `public-cve-list: true`.
+ */
+function cveListHeldBack(publicCveList, repository, privateRepo) {
+    return async () => {
+        if (publicCveList) {
+            return undefined;
+        }
+        const visible = await privateRepo();
+        if (visible === undefined) {
+            return `Could not read ${repository || 'the repository'}, so the CVEs are not listed (public-cve-list: true lists them anyway)`;
+        }
+        return visible
+            ? undefined
+            : `${repository} is public, and the job summary, the pull request comment and the build log would show the CVEs to anyone (public-cve-list: true allows it)`;
+    };
 }
 /** The GitHub events of a pull request, on which the CLI takes the label and commit from the pull request's head. */
 const PULL_REQUEST_EVENTS = [
@@ -33615,14 +33890,8 @@ function gateOutputs(ctx) {
         ctx.setSecret(token);
     }
     const repository = env.GITHUB_REPOSITORY ?? '';
-    const apiUrl = (env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
-    let isPrivate;
-    const privateRepo = () => (isPrivate ??= repositoryIsPrivate(ctx.payload, async () => {
-        if (!tokenMayGo(apiUrl, env)) {
-            throw new Error(httpsWarning(apiUrl, 'not asked'));
-        }
-        return githubRequest(token, ctx.fetch)('GET', `${apiUrl}/repos/${repository}`);
-    }));
+    const apiUrl = githubApiUrl(env);
+    const privateRepo = ctx.privateRepo ?? privateRepository(ctx);
     async function issueStep(key, report) {
         const event = env.GITHUB_EVENT_NAME ?? '';
         if (event.startsWith('pull_request')) {
@@ -33666,7 +33935,7 @@ function gateOutputs(ctx) {
             log.warning(`${repository} is public, and its issue would show the blocking CVEs to anyone (public-issues: true allows it): no issue.`);
             return;
         }
-        const body = issueBody(key, readReport(report, ctx.markdown, log), runUrl(env));
+        const body = issueBody(key, readReport(report, ctx.markdown, log), runUrl(env), report.url);
         const api = ctx.issueApi ?? restIssueApi({ apiUrl, repository, token, ...(ctx.fetch ? { fetch: ctx.fetch } : {}) });
         await fileIssue(api, {
             key,
@@ -33790,12 +34059,22 @@ async function main() {
                 setSecret: setSecret,
             })
             : undefined;
+        // Where the action and the CLI look for exein-ci-config.toml: the CLI runs here too.
+        const configLookup = {
+            workdir: process.cwd(),
+            fileExists: external_fs_namespaceObject.existsSync,
+            ...(process.env.ANALYZER_CI_CONFIG ? { configEnv: process.env.ANALYZER_CI_CONFIG } : {}),
+        };
         // The issue and the reports commit, also only from the gate.
         let outputs;
+        // Only the gate lists CVEs.
+        let heldBack = async () => undefined;
         if (inputs.mode === 'gate') {
             const wanted = parseGateOutputs(getInput);
+            const privateRepo = privateRepository({ payload, env: process.env, getInput: getInput });
+            heldBack = cveListHeldBack(wanted.publicCveList, process.env.GITHUB_REPOSITORY ?? '', privateRepo);
             const tempDir = external_path_namespaceObject.join(process.env.RUNNER_TEMP || external_os_namespaceObject.tmpdir(), `exein-analyzer-gate-${process.pid}`);
-            const markdown = defaultMarkdownPath(inputs, wanted, tempDir);
+            const markdown = defaultMarkdownPath(inputs, wanted, configFileInPlay(inputs, configLookup), tempDir);
             if (markdown) {
                 inputs.markdown = markdown;
             }
@@ -33810,6 +34089,7 @@ async function main() {
                 ...(inputs.junit ? { junit: inputs.junit } : {}),
                 version: scanVersion('scanId' in inputs.target ? {} : inputs.target, process.env, payload),
                 tempDir,
+                privateRepo,
             });
         }
         const analyzerPath = installAnalyzerCli(inputs.cliVersion, inputs.apiKey, inputs.apiUrl, core_namespaceObject);
@@ -33822,14 +34102,20 @@ async function main() {
                     await summary.addRaw(markdown).write();
                 }
             },
-            // The CLI runs here too, so it finds exein-ci-config.toml where the action looks for it.
-            workdir: process.cwd(),
-            fileExists: external_fs_namespaceObject.existsSync,
-            ...(process.env.ANALYZER_CI_CONFIG ? { configEnv: process.env.ANALYZER_CI_CONFIG } : {}),
+            ...configLookup,
+            readText: (file) => {
+                try {
+                    return external_fs_namespaceObject.readFileSync(file, 'utf8');
+                }
+                catch {
+                    return undefined;
+                }
+            },
             now: Date.now,
             setFailed: setFailed,
             ...(prComment ? { prComment } : {}),
             ...(outputs ? { gateOutputs: outputs } : {}),
+            cveListHeldBack: heldBack,
         };
         await runMode(inputs, deps);
     }

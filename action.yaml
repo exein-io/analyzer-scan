@@ -99,6 +99,10 @@ inputs:
     description: "Gate: on a pull_request event, post the gate's result as a comment on the pull request, one per object, updated on each run. false turns it off. Needs the pull-requests: write permission; a comment that fails only warns"
     required: false
     default: 'true'
+  public-cve-list:
+    description: 'Gate: list the blocking and ignored CVEs in the job summary, the pull request comment and the build log of a public repository too, where they show them to anyone. Without it, a public repository gets the counts and the link to the scan'
+    required: false
+    default: 'false'
   github-token:
     description: 'Token the gate comments on the pull request with, files the issue of issue-on-fail with, and pushes the reports of commit-reports with. Defaults to the workflow token'
     required: false

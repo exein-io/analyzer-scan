@@ -4,10 +4,14 @@
  */
 
 import { GitHubApiError, githubRequest } from './comment.js';
+import { byteLength, capTables, cutToBytes, fitRows, longestTable } from './fit.js';
 import type { Logger } from './gate.js';
 
-/** GitHub takes at most 65536 characters in an issue: the report is cut to this many bytes, as the shell does. */
-export const MAX_ISSUE_REPORT_BYTES = 60_000;
+/**
+ * The issue's budget in bytes, below the 65,536 characters GitHub takes in an issue or its comment, measured on
+ * the whole body: marker, report and build line.
+ */
+export const MAX_ISSUE_BODY_BYTES = 65_000;
 
 /**
  * The hidden first line of the issue of an object. A valid object key or id is written as it is;
@@ -27,17 +31,32 @@ export function issueTitle(key: string): string {
 export const NO_REPORT = 'The gate wrote no report.md: see the build.';
 
 /**
- * The issue's body or comment: the marker, the report (cut to `MAX_ISSUE_REPORT_BYTES`), and the build's link.
+ * The issue's body or comment: the marker, the report, and the build's link, within `MAX_ISSUE_BODY_BYTES`.
+ * A report over it lists fewer CVEs in its tables, down to none, each with a line that says how many are left
+ * out and links `scanUrl`; only then is the report cut. The marker and the build's link always stay.
  * `report` undefined: the gate wrote no report.
  */
-export function issueBody(key: string, report: string | undefined, build: string): string {
-  let text = report ?? NO_REPORT;
-  if (Buffer.byteLength(text) > MAX_ISSUE_REPORT_BYTES) {
-    // A character cut in two decodes as U+FFFD, which is dropped.
-    const kept = Buffer.from(text).subarray(0, MAX_ISSUE_REPORT_BYTES).toString('utf8').replace(/�$/, '');
-    text = `${kept}\n\n(cut to fit an issue: report.md has the whole report)`;
+export function issueBody(key: string, report: string | undefined, build: string, scanUrl?: string): string {
+  const frame = (text: string) =>
+    `${issueMarker(key)}\n\n${text.replace(/\n*$/, '\n')}\n---\nBuild: ${build}\n`;
+  const text = report ?? NO_REPORT;
+  const whole = frame(text);
+  if (byteLength(whole) <= MAX_ISSUE_BODY_BYTES) {
+    return whole;
   }
-  return `${issueMarker(key)}\n\n${text.replace(/\n*$/, '\n')}\n---\nBuild: ${build}\n`;
+  const more = (hidden: number) =>
+    `… and ${hidden} more${scanUrl ? `: [the scan](${scanUrl}) lists every CVE` : ''}.`;
+  const fits = fitRows(
+    (rows) => frame(capTables(text, rows, more)),
+    longestTable(text),
+    MAX_ISSUE_BODY_BYTES,
+  );
+  if (fits !== undefined) {
+    return fits;
+  }
+  const cut = '\n\n(cut to fit an issue: report.md has the whole report)';
+  const room = MAX_ISSUE_BODY_BYTES - byteLength(frame(cut));
+  return frame(cutToBytes(capTables(text, 0, more), room) + cut);
 }
 
 export interface GitHubIssue {

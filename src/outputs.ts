@@ -19,16 +19,20 @@ function anyOn(outputs: GateOutputsInputs): boolean {
 }
 
 /**
- * Where the gate writes its Markdown report for the issue and the reports commit when the `markdown` input is empty: a file of its own
- * under `tempDir`. Undefined when the input is set, when no step needs it, or for a CLI older than v1.2.0, which
- * refuses `--markdown`: the issue then says the gate wrote no report, and the commit has none.
+ * Where the gate writes its Markdown report when the `markdown` input is empty: a file of its own under `tempDir`,
+ * for the issue, the reports commit, and the blocking CVEs the summary and the comment list. Undefined when the
+ * input is set, or for a CLI older than v1.2.0, which refuses `--markdown`: the issue then says the gate wrote no
+ * report, the commit has none, and the summary lists no CVEs. Also undefined with a config file when neither the
+ * issue nor the reports commit is on, as `--markdown` would override the file's `[report] markdown`: the summary
+ * then reads the CLI's `markdown-path`, filled from the file when it names one.
  */
 export function defaultMarkdownPath(
   inputs: Pick<GateInputs, 'markdown' | 'cliVersion'>,
   outputs: GateOutputsInputs,
+  hasConfigFile: boolean,
   tempDir: string,
 ): string | undefined {
-  if (inputs.markdown || !anyOn(outputs) || readsNoConfigFile(inputs.cliVersion)) {
+  if (inputs.markdown || (hasConfigFile && !anyOn(outputs)) || readsNoConfigFile(inputs.cliVersion)) {
     return undefined;
   }
   return path.join(tempDir, 'report.md');
@@ -68,6 +72,56 @@ export async function repositoryIsPrivate(
   } catch {
     return undefined;
   }
+}
+
+function githubApiUrl(env: NodeJS.ProcessEnv): string {
+  return (env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
+}
+
+/**
+ * `repositoryIsPrivate` for the step's repository, asked once: GitHub's API with `github-token` when the event
+ * payload does not say.
+ */
+export function privateRepository(
+  ctx: Pick<GateOutputsContext, 'payload' | 'env' | 'getInput' | 'fetch'>,
+): () => Promise<boolean | undefined> {
+  const { env } = ctx;
+  const apiUrl = githubApiUrl(env);
+  let isPrivate: Promise<boolean | undefined> | undefined;
+  return () =>
+    (isPrivate ??= repositoryIsPrivate(ctx.payload, async () => {
+      if (!tokenMayGo(apiUrl, env)) {
+        throw new Error(httpsWarning(apiUrl, 'not asked'));
+      }
+      return githubRequest(ctx.getInput('github-token'), ctx.fetch)(
+        'GET',
+        `${apiUrl}/repos/${env.GITHUB_REPOSITORY ?? ''}`,
+      );
+    }));
+}
+
+/**
+ * `Deps.cveListHeldBack`: in a public repository, or one whose visibility can't be read, why the job summary, the
+ * pull request comment and the build log name no CVE, unless `public-cve-list` is on. Undefined in a private
+ * repository, or with `public-cve-list: true`.
+ */
+export function cveListHeldBack(
+  publicCveList: boolean,
+  repository: string,
+  privateRepo: () => Promise<boolean | undefined>,
+): () => Promise<string | undefined> {
+  return async () => {
+    if (publicCveList) {
+      return undefined;
+    }
+    const visible = await privateRepo();
+    if (visible === undefined) {
+      return `Could not read ${repository || 'the repository'}, so the CVEs are not listed (public-cve-list: true lists them anyway)`;
+    }
+    return visible
+      ? undefined
+      : `${repository} is public, and the job summary, the pull request comment and the build log would show the CVEs to anyone (public-cve-list: true allows it)`;
+  };
 }
 
 /** The GitHub events of a pull request, on which the CLI takes the label and commit from the pull request's head. */
@@ -112,7 +166,7 @@ export interface GateOutputsContext {
   getInput: GetInput;
   log: Logger;
   setSecret(secret: string): void;
-  /** The `markdown` input, or `defaultMarkdownPath`: where the report is when the CLI names none. */
+  /** The `markdown` input, or `defaultMarkdownPath`: where the report is when the CLI's JSON has no `markdown-path`. */
   markdown?: string;
   /** The `junit` input: where the JUnit report is when the CLI names none. */
   junit?: string;
@@ -125,6 +179,8 @@ export interface GateOutputsContext {
   issueApi?: IssueApi;
   /** Replaces the git command, for tests. */
   git?: GitRunner;
+  /** Whether the repository is private, shared with `cveListHeldBack`. Unset: `privateRepository(ctx)`. */
+  privateRepo?: () => Promise<boolean | undefined>;
 }
 
 /**
@@ -211,15 +267,8 @@ export function gateOutputs(ctx: GateOutputsContext): Deps['gateOutputs'] {
     ctx.setSecret(token);
   }
   const repository = env.GITHUB_REPOSITORY ?? '';
-  const apiUrl = (env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
-  let isPrivate: Promise<boolean | undefined> | undefined;
-  const privateRepo = () =>
-    (isPrivate ??= repositoryIsPrivate(ctx.payload, async () => {
-      if (!tokenMayGo(apiUrl, env)) {
-        throw new Error(httpsWarning(apiUrl, 'not asked'));
-      }
-      return githubRequest(token, ctx.fetch)('GET', `${apiUrl}/repos/${repository}`);
-    }));
+  const apiUrl = githubApiUrl(env);
+  const privateRepo = ctx.privateRepo ?? privateRepository(ctx);
 
   async function issueStep(key: string, report: GateReport) {
     const event = env.GITHUB_EVENT_NAME ?? '';
@@ -268,7 +317,7 @@ export function gateOutputs(ctx: GateOutputsContext): Deps['gateOutputs'] {
       );
       return;
     }
-    const body = issueBody(key, readReport(report, ctx.markdown, log), runUrl(env));
+    const body = issueBody(key, readReport(report, ctx.markdown, log), runUrl(env), report.url);
     const api =
       ctx.issueApi ?? restIssueApi({ apiUrl, repository, token, ...(ctx.fetch ? { fetch: ctx.fetch } : {}) });
     await fileIssue(api, {

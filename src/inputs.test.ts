@@ -680,6 +680,7 @@ describe('parseGateOutputs', () => {
       commitReports: false,
       reportsBranch: 'exein-reports',
       publicReports: false,
+      publicCveList: false,
     });
   });
 
@@ -693,6 +694,7 @@ describe('parseGateOutputs', () => {
           'commit-reports': 'true',
           'reports-branch': 'evidence',
           'public-reports': 'true',
+          'public-cve-list': 'True',
         }),
       ),
       {
@@ -702,6 +704,7 @@ describe('parseGateOutputs', () => {
         commitReports: true,
         reportsBranch: 'evidence',
         publicReports: true,
+        publicCveList: true,
       },
     );
   });

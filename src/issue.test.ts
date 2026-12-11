@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { after, beforeEach, describe, it } from 'node:test';
 import type { GateReport } from './analyzer.js';
 import {
-  MAX_ISSUE_REPORT_BYTES,
+  MAX_ISSUE_BODY_BYTES,
   NO_REPORT,
   findIssue,
   issueBody,
@@ -15,7 +15,14 @@ import {
   type GitHubIssue,
 } from './issue.js';
 import { DEFAULT_ISSUE_LABEL, type GateOutputsInputs } from './inputs.js';
-import { defaultMarkdownPath, gateOutputs, repositoryIsPrivate, tokenMayGo } from './outputs.js';
+import {
+  cveListHeldBack,
+  defaultMarkdownPath,
+  gateOutputs,
+  privateRepository,
+  repositoryIsPrivate,
+  tokenMayGo,
+} from './outputs.js';
 
 const TOKEN = 'ghs_not-a-real-token';
 const API = 'https://api.github.test';
@@ -141,6 +148,7 @@ const OUTPUTS: GateOutputsInputs = {
   commitReports: false,
   reportsBranch: 'exein-reports',
   publicReports: false,
+  publicCveList: false,
 };
 
 /** A run on a protected branch of a private repository. */
@@ -241,9 +249,27 @@ describe('issueBody', () => {
     assert.ok(issueBody(KEY, undefined, 'b').includes(NO_REPORT));
   });
 
+  it('lists fewer CVEs to fit an issue, keeping the decision, the marker and the build', () => {
+    const head =
+      '# Exein Analyzer gate: failed\n\n| Result | **Failed** |\n|---|---|\n\n## Why the gate failed\n\n- 2000 CVEs are fix-now\n';
+    const rows = Array.from(
+      { length: 2000 },
+      (_, i) => `| CVE-2024-${i} | critical | reachable | yes | ${'libfoo, '.repeat(30)} |`,
+    );
+    const md = `${head}\n## Blocking CVEs at fail-on fix-now\n\n| CVE | Severity | Reachability | Fix now | Components |\n|---|---|---|---|---|\n${rows.join('\n')}\n\n## CVE counts\n\n| Severity | All |\n|---|---:|\n| Critical | 2000 |\n`;
+    const body = issueBody(KEY, md, 'https://run', 'https://scan');
+    assert.ok(Buffer.byteLength(body) <= MAX_ISSUE_BODY_BYTES);
+    assert.ok(body.startsWith(`${issueMarker(KEY)}\n\n${head}`));
+    assert.ok(body.endsWith('\n---\nBuild: https://run\n'));
+    assert.ok(body.includes('| Critical | 2000 |'), 'the counts after the list stay');
+    const shown = (body.match(/^\| CVE-2024-/gm) ?? []).length;
+    assert.ok(shown > 0 && shown < 2000);
+    assert.ok(body.includes(`… and ${2000 - shown} more: [the scan](https://scan) lists every CVE.`));
+  });
+
   it('cuts a long report to fit an issue, never inside a character', () => {
-    const body = issueBody(KEY, 'é'.repeat(MAX_ISSUE_REPORT_BYTES), 'b');
-    assert.ok(body.length < 65_536);
+    const body = issueBody(KEY, 'é'.repeat(MAX_ISSUE_BODY_BYTES), 'b');
+    assert.ok(Buffer.byteLength(body) <= MAX_ISSUE_BODY_BYTES);
     assert.ok(body.includes('(cut to fit an issue'));
     assert.ok(!body.includes('�'));
   });
@@ -469,17 +495,73 @@ describe('repositoryIsPrivate', () => {
   });
 });
 
-describe('defaultMarkdownPath', () => {
-  const inputs = { cliVersion: 'v1.2.0' };
+describe('cveListHeldBack', () => {
+  const is = (visible: boolean | undefined) => async () => visible;
 
-  it('is a file of its own when the issue needs a report and markdown is unset', () => {
-    assert.equal(defaultMarkdownPath(inputs, OUTPUTS, '/tmp/x'), path.join('/tmp/x', 'report.md'));
+  it('lists the CVEs in a private repository', async () => {
+    assert.equal(await cveListHeldBack(false, REPO, is(true))(), undefined);
   });
 
-  it('is unset with the markdown input, with the issue off, or for a CLI that refuses --markdown', () => {
-    assert.equal(defaultMarkdownPath({ ...inputs, markdown: 'r.md' }, OUTPUTS, '/tmp/x'), undefined);
-    assert.equal(defaultMarkdownPath(inputs, { ...OUTPUTS, issueOnFail: false }, '/tmp/x'), undefined);
-    assert.equal(defaultMarkdownPath({ cliVersion: 'v1.1.0' }, OUTPUTS, '/tmp/x'), undefined);
+  it('holds them back in a public repository, saying why and how to list them', async () => {
+    assert.equal(
+      await cveListHeldBack(false, REPO, is(false))(),
+      'acme/proj is public, and the job summary, the pull request comment and the build log would show the CVEs to anyone (public-cve-list: true allows it)',
+    );
+  });
+
+  it('holds them back when the visibility cannot be read', async () => {
+    assert.match((await cveListHeldBack(false, REPO, is(undefined))()) ?? '', /^Could not read acme\/proj, /);
+  });
+
+  it('lists them with public-cve-list, without asking', async () => {
+    const never = async () => assert.fail('asked whether the repository is private');
+    assert.equal(await cveListHeldBack(true, REPO, never)(), undefined);
+  });
+});
+
+describe('privateRepository', () => {
+  it('asks the API once, with the token, when the payload does not say', async () => {
+    const calls: string[] = [];
+    const fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push(`${String(url)} ${new Headers(init?.headers).get('authorization')}`);
+      return new Response(JSON.stringify({ private: false }), { status: 200 });
+    }) as typeof globalThis.fetch;
+    const lookup = privateRepository({
+      payload: {},
+      env: { GITHUB_REPOSITORY: REPO, GITHUB_API_URL: API },
+      getInput: (name) => (name === 'github-token' ? TOKEN : ''),
+      fetch,
+    });
+    assert.equal(await lookup(), false);
+    assert.equal(await lookup(), false);
+    assert.deepEqual(calls, [`${API}/repos/${REPO} Bearer ${TOKEN}`]);
+  });
+});
+
+describe('defaultMarkdownPath', () => {
+  const inputs = { cliVersion: 'v1.2.0' };
+  const off = { ...OUTPUTS, issueOnFail: false, commitReports: false };
+
+  it('is a file of its own when markdown is unset, so a failed gate can list its CVEs', () => {
+    assert.equal(defaultMarkdownPath(inputs, off, false, '/tmp/x'), path.join('/tmp/x', 'report.md'));
+  });
+
+  it('is unset with the markdown input, or for a CLI that refuses --markdown', () => {
+    assert.equal(defaultMarkdownPath({ ...inputs, markdown: 'r.md' }, OUTPUTS, false, '/tmp/x'), undefined);
+    assert.equal(defaultMarkdownPath({ cliVersion: 'v1.1.0' }, OUTPUTS, false, '/tmp/x'), undefined);
+  });
+
+  it("is unset with a config file and no issue or reports commit, so the file's [report] markdown stands", () => {
+    assert.equal(defaultMarkdownPath(inputs, off, true, '/tmp/x'), undefined);
+  });
+
+  it('is a file of its own with a config file when the issue or the reports commit needs the report', () => {
+    for (const on of [
+      { ...off, issueOnFail: true },
+      { ...off, commitReports: true },
+    ]) {
+      assert.equal(defaultMarkdownPath(inputs, on, true, '/tmp/x'), path.join('/tmp/x', 'report.md'));
+    }
   });
 });
 

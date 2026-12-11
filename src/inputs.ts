@@ -442,9 +442,11 @@ export interface GateOutputsInputs {
   reportsBranch: string;
   /** `public-reports`: commit the reports in a public repository too. */
   publicReports: boolean;
+  /** `public-cve-list`: list the CVEs in the job summary, the comment and the build log of a public repository too. */
+  publicCveList: boolean;
 }
 
-/** `issue-on-fail`, `commit-reports` and the inputs that go with them. Read only by the gate. */
+/** `issue-on-fail`, `commit-reports`, `public-cve-list` and the inputs that go with them. Read only by the gate. */
 export function parseGateOutputs(getInput: GetInput): GateOutputsInputs {
   return {
     issueOnFail: parseBoolean(getInput, 'issue-on-fail', false),
@@ -453,5 +455,6 @@ export function parseGateOutputs(getInput: GetInput): GateOutputsInputs {
     commitReports: parseBoolean(getInput, 'commit-reports', false),
     reportsBranch: getInput('reports-branch').trim() || DEFAULT_REPORTS_BRANCH,
     publicReports: parseBoolean(getInput, 'public-reports', false),
+    publicCveList: parseBoolean(getInput, 'public-cve-list', false),
   };
 }

@@ -16,6 +16,7 @@ import {
   type NewScan,
   type ScanStatus,
 } from './analyzer.js';
+import { byteLength, capTables, cutToBytes, fitRows } from './fit.js';
 import {
   CI_CONFIG_FILE,
   DEFAULT_FAIL_ON,
@@ -48,6 +49,8 @@ export interface Deps {
   workdir: string;
   /** Whether a file exists, as `fs.existsSync`. */
   fileExists(file: string): boolean;
+  /** A text file's content, or undefined when it can't be read. */
+  readText?(file: string): string | undefined;
   /** `ANALYZER_CI_CONFIG` of the step's environment: the config file the CLI reads when no `--config` is given. */
   configEnv?: string;
   /** Milliseconds, as `Date.now`. */
@@ -65,6 +68,12 @@ export interface Deps {
    * Never throws: a step that fails only warns.
    */
   gateOutputs?(key: string | undefined, report: GateReport | undefined): Promise<void>;
+  /**
+   * Why the job summary, the comment and the build log name no CVE: the repository is public, or its visibility
+   * can't be read, and `public-cve-list` is off. Undefined when they may. Asked only when the gate has CVEs to
+   * list. Never throws.
+   */
+  cveListHeldBack(): Promise<string | undefined>;
 }
 
 function errorMessage(err: unknown): string {
@@ -165,6 +174,14 @@ export function readsNoConfigFile(cliVersion: string): boolean {
   return major < 1 || (major === 1 && minor < 2);
 }
 
+/** Whether the CLI reads a config file: the `config` input, `ANALYZER_CI_CONFIG`, or one in the workspace. */
+export function configFileInPlay(
+  inputs: Pick<GateInputs, 'config'>,
+  deps: Pick<Deps, 'workdir' | 'fileExists' | 'configEnv'>,
+): boolean {
+  return !!inputs.config || !!deps.configEnv || deps.fileExists(path.join(deps.workdir, CI_CONFIG_FILE));
+}
+
 /**
  * The config file and `fail-on` of the gate. A `config` input that names no file throws. With no `fail-on` input
  * and no config file (the input, `ANALYZER_CI_CONFIG`, or `exein-ci-config.toml` in the workspace), the action
@@ -183,10 +200,7 @@ export function resolveGateConfig(
     }
     resolved.config = file;
   }
-  const hasFile =
-    resolved.config !== undefined ||
-    !!deps.configEnv ||
-    deps.fileExists(path.join(deps.workdir, CI_CONFIG_FILE));
+  const hasFile = configFileInPlay(inputs, deps);
   // Without --fail-on, an older CLI would gate on its own default (critical) and never read the file: weaker
   // than the file asks, without a word. Stop before the upload instead.
   if (hasFile && readsNoConfigFile(inputs.cliVersion)) {
@@ -293,10 +307,28 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
         deps.setOutput(output, file);
       }
     }
-    const context: SummaryContext = { failOnByAction: !inputs.failOn && gateConfig.failOn !== undefined };
+    // A failed gate names its CVEs: in the build log, the job summary and the comment.
+    const markdownPath = report['markdown-path'];
+    // The new CVE findings only when some of them block: a gate that failed on fail-on alone has none.
+    const blocked =
+      !report.passed && markdownPath
+        ? blockedSections(deps.readText?.(markdownPath) ?? '', (comparison?.blockingNew ?? 0) > 0)
+        : '';
+    // In a public repository, as the issue and the reports branch, only with public-cve-list: else the counts
+    // and the scan's link.
+    const heldBack = blocked || readIgnored(report).length > 0 ? await deps.cveListHeldBack() : undefined;
+    if (heldBack) {
+      deps.log.info(`${heldBack}: the scan lists them, ${report.url}`);
+    } else if (blocked) {
+      deps.log.info(blocked);
+    }
+    const context: SummaryContext = {
+      failOnByAction: !inputs.failOn && gateConfig.failOn !== undefined,
+      ...(heldBack ? { heldBack } : blocked ? { blocked } : {}),
+    };
     await deps.writeSummary(renderSummary(report, undefined, context));
     key ??= report['object-id'];
-    await deps.prComment?.(key, renderSummary(report, key, context));
+    await deps.prComment?.(key, renderSummary(report, key, context, MAX_COMMENT_SUMMARY_BYTES));
     await deps.gateOutputs?.(key, report);
     return report;
   } catch (err) {
@@ -347,6 +379,44 @@ function gatedSeverities(failOn: FailOn): Severity[] {
 
 const SEVERITY_ROWS = [...FAIL_ON_SEVERITIES, 'unknown'] as const;
 
+/**
+ * The table's Blocks column under `failOn`: per severity, the CVEs that fail the gate, and a note that says
+ * what they are. None for `none`, where nothing blocks, or for `fix-now` without a split by severity.
+ */
+function blocksColumn(
+  failOn: FailOn,
+  fixNow: FixNow | undefined,
+):
+  | { cell: (s: (typeof SEVERITY_ROWS)[number], reachableOrUnresolved: number) => string; note: string }
+  | undefined {
+  const bold = (n: number): string => (n > 0 ? `**${n}**` : '0');
+  if (failOn === 'none') {
+    return undefined;
+  }
+  if (failOn === 'fix-now') {
+    if (!fixNow || !SEVERITY_ROWS.some((s) => typeof fixNow[s] === 'number')) {
+      return undefined;
+    }
+    const note = 'Blocks: the fix-now CVEs, the ones that fail the gate at fail-on `fix-now`.';
+    // A total of none wins over its split, as on the fix-now line.
+    if (fixNow.total === 0) {
+      return { cell: () => '0', note };
+    }
+    // A split that leaves out some of the total can't say which severity they are.
+    if (SEVERITY_ROWS.reduce((sum, s) => sum + (fixNow[s] ?? 0), 0) !== fixNow.total) {
+      return undefined;
+    }
+    return { cell: (s) => bold(fixNow[s] ?? 0), note };
+  }
+  const gated = new Set<string>(gatedSeverities(failOn));
+  return {
+    cell: (s, n) => (gated.has(s) ? bold(n) : '–'),
+    note:
+      `Blocks: the reachable and unresolved CVEs, the ones that fail the gate at fail-on \`${failOn}\`. ` +
+      `– marks a severity that fail-on \`${failOn}\` doesn't gate.`,
+  };
+}
+
 function capitalize(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
@@ -369,10 +439,43 @@ export function reportFixNow(report: GateReport): FixNow | undefined {
   );
 }
 
+/** The most rows of each CVE table in the job summary and the comment; the scan lists every CVE. */
+export const MAX_CVE_ROWS = 25;
+
+/** The job summary's budget in bytes: GitHub takes at most 1 MiB of a step's summary. */
+export const MAX_SUMMARY_BYTES = 1_000_000;
+
+/**
+ * The comment's budget in bytes, below the 65,536 characters GitHub takes in a comment, with room for the
+ * comment's marker and footer. `commentBody` still cuts the whole comment to the limit.
+ */
+export const MAX_COMMENT_SUMMARY_BYTES = 60_000;
+
 /** What the summary knows beyond the report. */
 export interface SummaryContext {
   /** The action passed `fail-on fix-now` itself, as neither the input nor a config file set it. */
   failOnByAction?: boolean;
+  /** The CVEs that failed the gate, as `blockedSections` takes them from the CLI's report.md. */
+  blocked?: string;
+  /**
+   * Why no CVE is listed, from `Deps.cveListHeldBack`: the summary then has no list of blocking or ignored CVEs,
+   * only this line and the scan's link.
+   */
+  heldBack?: string;
+}
+
+/**
+ * The sections of the CLI's report.md that name the CVEs that failed the gate (`## Blocking CVEs…` and
+ * `## New CVE findings…`, left out without `withNew`), each heading one level down to sit under the summary's own.
+ * Empty when it has none.
+ */
+export function blockedSections(markdown: string, withNew = true): string {
+  const heading = withNew ? /^## (Blocking CVEs|New CVE findings)/ : /^## Blocking CVEs/;
+  return markdown
+    .split(/\n(?=## )/)
+    .filter((section) => heading.test(section))
+    .map((section) => `#${section.trim()}`)
+    .join('\n\n');
 }
 
 /** The config file's name, as the report gives its path; `exein-ci-config.toml` when it gives none. */
@@ -415,31 +518,46 @@ function ignoredCount(ignored: IgnoredCve[]): number {
   return new Set(ignored.map((e) => e.id)).size;
 }
 
-/** The ignored CVEs, folded: a table of each with its reason, expiry and components. */
-function renderIgnored(ignored: IgnoredCve[], file: string): string[] {
+/** The ignored CVEs, folded: a table of the first `rows` with their reason, expiry and components. */
+function renderIgnored(ignored: IgnoredCve[], file: string, rows: number): string[] {
   const count = ignoredCount(ignored);
+  const shown = ignored.slice(0, Math.max(0, rows));
+  // In CVEs, as the count above: a CVE ignored under both rules has two rows.
+  const hidden = count - ignoredCount(shown);
   return [
     '<details>',
     `<summary>${count} ${count === 1 ? 'CVE' : 'CVEs'} ignored by ${htmlText(file)}</summary>`,
     '',
-    '| CVE | Reason | Expires | Components | Rule |',
-    '|---|---|---|---|---|',
-    ...ignored.map(
+    ...(shown.length > 0 ? ['| CVE | Reason | Expires | Components | Rule |', '|---|---|---|---|---|'] : []),
+    ...shown.map(
       (e) =>
         // <code>, not a code span: a code span shows a backslash escape as written, so `\\` would show doubled.
         `| <code>${cell(e.id)}</code> | ${cell(e.reason)} | ${cell(e.expires)} | ` +
         `${e.components.length > 0 ? cell(e.components.join(', ')) : 'all'} | ${cell(e.rule)} |`,
     ),
+    ...(hidden > 0
+      ? [...(shown.length > 0 ? [''] : []), `… and ${hidden} more: ${codeSpan(file)} lists them all.`]
+      : []),
     '',
     '</details>',
   ];
 }
 
 /**
- * The job summary: the decision and why, and a table of the counts per severity. With `object`, the comment
- * on the pull request, whose heading names the object, as a workflow may gate several.
+ * The job summary: the decision and why, the fix-now line, the scan and a table of the counts per severity, then
+ * the CVEs that failed the gate and the ignored ones, each list cut to `MAX_CVE_ROWS`, or the line that says why
+ * they are held back (`SummaryContext.heldBack`). With `object`, the comment on the pull request, whose heading
+ * names the object, as a workflow may gate several.
+ *
+ * At most `maxBytes`: a summary over it lists fewer CVEs, down to none, so a long list never pushes out the
+ * decision. Only a decision that alone is over it is cut.
  */
-export function renderSummary(report: GateReport, object?: string, context: SummaryContext = {}): string {
+export function renderSummary(
+  report: GateReport,
+  object?: string,
+  context: SummaryContext = {},
+  maxBytes = MAX_SUMMARY_BYTES,
+): string {
   const failOn = report['fail-on'];
   const counts = report['cve-counts'];
   const ignored = readIgnored(report);
@@ -458,7 +576,7 @@ export function renderSummary(report: GateReport, object?: string, context: Summ
     lines.push(`No CVEs at fail-on \`${failOn}\` or above are reachable or unresolved.`, '');
   }
   if (report.failures.length > 0) {
-    lines.push(...report.failures.map((f) => `- ${f}`), '');
+    lines.push('**Why the gate failed**', '', ...report.failures.map((f) => `- ${f}`), '');
   }
   const source = failOnSource(report, context);
   if (source) {
@@ -483,8 +601,14 @@ export function renderSummary(report: GateReport, object?: string, context: Summ
       total > 0
         ? SEVERITY_ROWS.filter((sev) => (fixNow[sev] ?? 0) > 0).map((sev) => `${fixNow[sev]} ${sev}`)
         : [];
+    // Bold only where they fail the gate; under any other fail-on the line says they don't, as the CLI does.
+    const gates = failOn === 'fix-now';
+    const notGating =
+      !gates && total > 0
+        ? ` ${total === 1 ? "It doesn't" : "They don't"} fail the gate at fail-on \`${failOn}\`.`
+        : '';
     lines.push(
-      `Fix now: ${total > 0 ? `**${total}**` : '0'} ${total === 1 ? 'CVE is' : 'CVEs are'} reachable and dangerous (in CISA KEV or above the EPSS threshold)${split.length > 0 ? `: ${split.join(', ')}` : ''}.`,
+      `Fix now: ${gates && total > 0 ? `**${total}**` : total} ${total === 1 ? 'CVE is' : 'CVEs are'} reachable and dangerous (in CISA KEV or above the EPSS threshold)${split.length > 0 ? `: ${split.join(', ')}` : ''}.${notGating}`,
       '',
     );
   }
@@ -504,20 +628,25 @@ export function renderSummary(report: GateReport, object?: string, context: Summ
   }
   lines.push(scanLine);
   if (counts) {
-    const gated = new Set<string>(gatedSeverities(failOn));
+    const blocks = blocksColumn(failOn, fixNow);
     lines.push(
       '',
-      '| Severity | All | Reachable | Unreachable | Unresolved | Blocking |',
-      '|---|---:|---:|---:|---:|---:|',
+      `| Severity | All | Reachable | Unreachable | Unresolved |${blocks ? ' Blocks |' : ''}`,
+      `|---|---:|---:|---:|---:|${blocks ? '---:|' : ''}`,
       ...SEVERITY_ROWS.map((s) => {
         const t = counts[s];
-        const blocks = t.reachable + t.unresolved;
-        const cell = !gated.has(s) ? 'not gated' : blocks > 0 ? `**${blocks}**` : '0';
-        return `| ${capitalize(s)} | ${t.all} | ${t.reachable} | ${t.unreachable} | ${t.unresolved} | ${cell} |`;
+        const cell = blocks ? ` ${blocks.cell(s, t.reachable + t.unresolved)} |` : '';
+        return `| ${capitalize(s)} | ${t.all} | ${t.reachable} | ${t.unreachable} | ${t.unresolved} |${cell}`;
       }),
     );
+    if (blocks) {
+      lines.push('', blocks.note);
+    }
     if (ignored.length > 0) {
-      lines.push('', 'The table counts every CVE, before the ignore list.');
+      lines.push(
+        '',
+        `The table counts every CVE, before the ignore list${blocks ? ', so Blocks can count CVEs it cleared' : ''}.`,
+      );
     }
     if (counts.classification === 'not-applicable') {
       lines.push(
@@ -531,11 +660,32 @@ export function renderSummary(report: GateReport, object?: string, context: Summ
     const why = report.warnings.length > 0 ? report.warnings.join('; ') : 'The PDF report is missing';
     lines.push('', `${why}. The gate does not need it.`);
   }
-  if (ignored.length > 0) {
-    // Last, so a comment cut in a long list still has the counts, the fix-now line and the scan above it.
-    lines.push('', ...renderIgnored(ignored, configName(report)));
+  // The lists last, so a cut never takes the decision, the counts or the scan's link.
+  const more = (hidden: number) => `… and ${hidden} more: [the scan](${report.url}) lists every CVE.`;
+  const render = (rows: number) => {
+    const lists: string[] = [];
+    if (context.heldBack) {
+      lists.push('', `${context.heldBack}: [the scan](${report.url}) lists them.`);
+    } else {
+      if (context.blocked) {
+        lists.push('', capTables(context.blocked, rows, more));
+      }
+      if (ignored.length > 0) {
+        lists.push('', ...renderIgnored(ignored, configName(report), rows));
+      }
+    }
+    return [...lines, ...lists].join('\n') + '\n';
+  };
+  const fits = fitRows(render, MAX_CVE_ROWS, maxBytes);
+  if (fits !== undefined) {
+    return fits;
   }
-  return lines.join('\n') + '\n';
+  const cut = '\n\n(cut to fit: the build log has the whole decision)\n';
+  // A cut inside the folded list of ignored CVEs closes it, or the notice would fold away too.
+  const close = '\n\n</details>';
+  const kept = cutToBytes(render(0), maxBytes - byteLength(cut) - byteLength(close));
+  const open = (kept.match(/^<details>$/gm) ?? []).length > (kept.match(/^<\/details>$/gm) ?? []).length;
+  return kept + (open ? close : '') + cut;
 }
 
 /**
