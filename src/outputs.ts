@@ -74,6 +74,56 @@ export async function repositoryIsPrivate(
   }
 }
 
+function githubApiUrl(env: NodeJS.ProcessEnv): string {
+  return (env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
+}
+
+/**
+ * `repositoryIsPrivate` for the step's repository, asked once: GitHub's API with `github-token` when the event
+ * payload does not say.
+ */
+export function privateRepository(
+  ctx: Pick<GateOutputsContext, 'payload' | 'env' | 'getInput' | 'fetch'>,
+): () => Promise<boolean | undefined> {
+  const { env } = ctx;
+  const apiUrl = githubApiUrl(env);
+  let isPrivate: Promise<boolean | undefined> | undefined;
+  return () =>
+    (isPrivate ??= repositoryIsPrivate(ctx.payload, async () => {
+      if (!tokenMayGo(apiUrl, env)) {
+        throw new Error(httpsWarning(apiUrl, 'not asked'));
+      }
+      return githubRequest(ctx.getInput('github-token'), ctx.fetch)(
+        'GET',
+        `${apiUrl}/repos/${env.GITHUB_REPOSITORY ?? ''}`,
+      );
+    }));
+}
+
+/**
+ * `Deps.cveListHeldBack`: in a public repository, or one whose visibility can't be read, why the job summary, the
+ * pull request comment and the build log name no CVE, unless `public-cve-list` is on. Undefined in a private
+ * repository, or with `public-cve-list: true`.
+ */
+export function cveListHeldBack(
+  publicCveList: boolean,
+  repository: string,
+  privateRepo: () => Promise<boolean | undefined>,
+): () => Promise<string | undefined> {
+  return async () => {
+    if (publicCveList) {
+      return undefined;
+    }
+    const visible = await privateRepo();
+    if (visible === undefined) {
+      return `Could not read ${repository || 'the repository'}, so the CVEs are not listed (public-cve-list: true lists them anyway)`;
+    }
+    return visible
+      ? undefined
+      : `${repository} is public, and the job summary, the pull request comment and the build log would show the CVEs to anyone (public-cve-list: true allows it)`;
+  };
+}
+
 /** The GitHub events of a pull request, on which the CLI takes the label and commit from the pull request's head. */
 const PULL_REQUEST_EVENTS = [
   'pull_request',
@@ -129,6 +179,8 @@ export interface GateOutputsContext {
   issueApi?: IssueApi;
   /** Replaces the git command, for tests. */
   git?: GitRunner;
+  /** Whether the repository is private, shared with `cveListHeldBack`. Unset: `privateRepository(ctx)`. */
+  privateRepo?: () => Promise<boolean | undefined>;
 }
 
 /**
@@ -215,15 +267,8 @@ export function gateOutputs(ctx: GateOutputsContext): Deps['gateOutputs'] {
     ctx.setSecret(token);
   }
   const repository = env.GITHUB_REPOSITORY ?? '';
-  const apiUrl = (env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
-  let isPrivate: Promise<boolean | undefined> | undefined;
-  const privateRepo = () =>
-    (isPrivate ??= repositoryIsPrivate(ctx.payload, async () => {
-      if (!tokenMayGo(apiUrl, env)) {
-        throw new Error(httpsWarning(apiUrl, 'not asked'));
-      }
-      return githubRequest(token, ctx.fetch)('GET', `${apiUrl}/repos/${repository}`);
-    }));
+  const apiUrl = githubApiUrl(env);
+  const privateRepo = ctx.privateRepo ?? privateRepository(ctx);
 
   async function issueStep(key: string, report: GateReport) {
     const event = env.GITHUB_EVENT_NAME ?? '';

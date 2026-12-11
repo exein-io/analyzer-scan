@@ -68,6 +68,12 @@ export interface Deps {
    * Never throws: a step that fails only warns.
    */
   gateOutputs?(key: string | undefined, report: GateReport | undefined): Promise<void>;
+  /**
+   * Why the job summary, the comment and the build log name no CVE: the repository is public, or its visibility
+   * can't be read, and `public-cve-list` is off. Undefined when they may. Asked only when the gate has CVEs to
+   * list. Never throws.
+   */
+  cveListHeldBack(): Promise<string | undefined>;
 }
 
 function errorMessage(err: unknown): string {
@@ -308,12 +314,17 @@ export async function runGate(inputs: GateInputs, deps: Deps): Promise<GateRepor
       !report.passed && markdownPath
         ? blockedSections(deps.readText?.(markdownPath) ?? '', (comparison?.blockingNew ?? 0) > 0)
         : '';
-    if (blocked) {
+    // In a public repository, as the issue and the reports branch, only with public-cve-list: else the counts
+    // and the scan's link.
+    const heldBack = blocked || readIgnored(report).length > 0 ? await deps.cveListHeldBack() : undefined;
+    if (heldBack) {
+      deps.log.info(`${heldBack}: the scan lists them, ${report.url}`);
+    } else if (blocked) {
       deps.log.info(blocked);
     }
     const context: SummaryContext = {
       failOnByAction: !inputs.failOn && gateConfig.failOn !== undefined,
-      ...(blocked ? { blocked } : {}),
+      ...(heldBack ? { heldBack } : blocked ? { blocked } : {}),
     };
     await deps.writeSummary(renderSummary(report, undefined, context));
     key ??= report['object-id'];
@@ -446,6 +457,11 @@ export interface SummaryContext {
   failOnByAction?: boolean;
   /** The CVEs that failed the gate, as `blockedSections` takes them from the CLI's report.md. */
   blocked?: string;
+  /**
+   * Why no CVE is listed, from `Deps.cveListHeldBack`: the summary then has no list of blocking or ignored CVEs,
+   * only this line and the scan's link.
+   */
+  heldBack?: string;
 }
 
 /**
@@ -529,8 +545,9 @@ function renderIgnored(ignored: IgnoredCve[], file: string, rows: number): strin
 
 /**
  * The job summary: the decision and why, the fix-now line, the scan and a table of the counts per severity, then
- * the CVEs that failed the gate and the ignored ones, each list cut to `MAX_CVE_ROWS`. With `object`, the comment
- * on the pull request, whose heading names the object, as a workflow may gate several.
+ * the CVEs that failed the gate and the ignored ones, each list cut to `MAX_CVE_ROWS`, or the line that says why
+ * they are held back (`SummaryContext.heldBack`). With `object`, the comment on the pull request, whose heading
+ * names the object, as a workflow may gate several.
  *
  * At most `maxBytes`: a summary over it lists fewer CVEs, down to none, so a long list never pushes out the
  * decision. Only a decision that alone is over it is cut.
@@ -647,11 +664,15 @@ export function renderSummary(
   const more = (hidden: number) => `… and ${hidden} more: [the scan](${report.url}) lists every CVE.`;
   const render = (rows: number) => {
     const lists: string[] = [];
-    if (context.blocked) {
-      lists.push('', capTables(context.blocked, rows, more));
-    }
-    if (ignored.length > 0) {
-      lists.push('', ...renderIgnored(ignored, configName(report), rows));
+    if (context.heldBack) {
+      lists.push('', `${context.heldBack}: [the scan](${report.url}) lists them.`);
+    } else {
+      if (context.blocked) {
+        lists.push('', capTables(context.blocked, rows, more));
+      }
+      if (ignored.length > 0) {
+        lists.push('', ...renderIgnored(ignored, configName(report), rows));
+      }
     }
     return [...lines, ...lists].join('\n') + '\n';
   };

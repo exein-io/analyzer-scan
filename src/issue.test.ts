@@ -15,7 +15,14 @@ import {
   type GitHubIssue,
 } from './issue.js';
 import { DEFAULT_ISSUE_LABEL, type GateOutputsInputs } from './inputs.js';
-import { defaultMarkdownPath, gateOutputs, repositoryIsPrivate, tokenMayGo } from './outputs.js';
+import {
+  cveListHeldBack,
+  defaultMarkdownPath,
+  gateOutputs,
+  privateRepository,
+  repositoryIsPrivate,
+  tokenMayGo,
+} from './outputs.js';
 
 const TOKEN = 'ghs_not-a-real-token';
 const API = 'https://api.github.test';
@@ -141,6 +148,7 @@ const OUTPUTS: GateOutputsInputs = {
   commitReports: false,
   reportsBranch: 'exein-reports',
   publicReports: false,
+  publicCveList: false,
 };
 
 /** A run on a protected branch of a private repository. */
@@ -488,6 +496,49 @@ describe('repositoryIsPrivate', () => {
       }),
       undefined,
     );
+  });
+});
+
+describe('cveListHeldBack', () => {
+  const is = (visible: boolean | undefined) => async () => visible;
+
+  it('lists the CVEs in a private repository', async () => {
+    assert.equal(await cveListHeldBack(false, REPO, is(true))(), undefined);
+  });
+
+  it('holds them back in a public repository, saying why and how to list them', async () => {
+    assert.equal(
+      await cveListHeldBack(false, REPO, is(false))(),
+      'acme/proj is public, and the job summary, the pull request comment and the build log would show the CVEs to anyone (public-cve-list: true allows it)',
+    );
+  });
+
+  it('holds them back when the visibility cannot be read', async () => {
+    assert.match((await cveListHeldBack(false, REPO, is(undefined))()) ?? '', /^Could not read acme\/proj, /);
+  });
+
+  it('lists them with public-cve-list, without asking', async () => {
+    const never = async () => assert.fail('asked whether the repository is private');
+    assert.equal(await cveListHeldBack(true, REPO, never)(), undefined);
+  });
+});
+
+describe('privateRepository', () => {
+  it('asks the API once, with the token, when the payload does not say', async () => {
+    const calls: string[] = [];
+    const fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push(`${String(url)} ${new Headers(init?.headers).get('authorization')}`);
+      return new Response(JSON.stringify({ private: false }), { status: 200 });
+    }) as typeof globalThis.fetch;
+    const lookup = privateRepository({
+      payload: {},
+      env: { GITHUB_REPOSITORY: REPO, GITHUB_API_URL: API },
+      getInput: (name) => (name === 'github-token' ? TOKEN : ''),
+      fetch,
+    });
+    assert.equal(await lookup(), false);
+    assert.equal(await lookup(), false);
+    assert.deepEqual(calls, [`${API}/repos/${REPO} Bearer ${TOKEN}`]);
   });
 });
 

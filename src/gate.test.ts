@@ -158,6 +158,8 @@ interface Run {
   writes: ('summary' | 'comment')[];
   /** The calls of the issue and reports steps: the key, and the decision, or none. */
   gateOutputs: { key: string | undefined; passed: boolean | undefined }[];
+  /** How often the gate asked whether to hold back the CVEs. */
+  heldBackAsked: number;
   result?: GateReport | NewScan | ScanStatus;
   error?: Error;
 }
@@ -166,7 +168,13 @@ interface Run {
 async function run(
   inputs: Inputs,
   replies: { new?: Reply; gate?: Reply; status?: Reply } = {},
-  workspace: { files?: string[]; configEnv?: string; texts?: Record<string, string> } = {},
+  workspace: {
+    files?: string[];
+    configEnv?: string;
+    texts?: Record<string, string>;
+    /** `Deps.cveListHeldBack`'s answer, as in a public repository; unset as in a private one. */
+    heldBack?: string;
+  } = {},
 ): Promise<Run> {
   let clock = 0;
   const r: Run = {
@@ -180,6 +188,7 @@ async function run(
     comments: [],
     writes: [],
     gateOutputs: [],
+    heldBackAsked: 0,
   };
   const cli: CliRunner = async (call) => {
     r.calls.push(call);
@@ -213,6 +222,10 @@ async function run(
     },
     gateOutputs: async (key, report) => {
       r.gateOutputs.push({ key, passed: report?.passed });
+    },
+    cveListHeldBack: async () => {
+      r.heldBackAsked++;
+      return workspace.heldBack;
     },
   };
   try {
@@ -570,6 +583,58 @@ describe('gate: true', () => {
       const r = await failing(true);
       assert.ok(!r.summaries[0].includes('Blocking CVEs at'));
       assert.ok(!r.comments[0].body.includes('Blocking CVEs at'));
+      assert.equal(r.heldBackAsked, 0, 'nothing to list, so the repository is not asked');
+    });
+
+    describe('in a public repository', () => {
+      const HELD =
+        'acme/proj is public, and the job summary, the pull request comment and the build log would show the CVEs to anyone (public-cve-list: true allows it)';
+      const publicRun = (ignored: IgnoredCve[] = []) =>
+        run(
+          gate({ failOn: 'fix-now' }),
+          {
+            gate: gateFailed(
+              report({
+                'fail-on': 'fix-now',
+                passed: false,
+                blocking: 1,
+                failures: [failure],
+                'markdown-path': '/tmp/report.md',
+                'fix-now': 1,
+                ignored,
+              }),
+            ),
+          },
+          { texts: { '/tmp/report.md': md }, heldBack: HELD },
+        );
+
+      it('names no CVE in the build log, the summary or the comment', async () => {
+        const r = await publicRun([{ ...IGNORED, id: 'CVE-2023-4911' }]);
+        for (const text of [r.infos.join('\n'), r.summaries[0], r.comments[0].body]) {
+          assert.ok(!/CVE-\d/.test(text), text);
+          assert.ok(!text.includes('### Blocking CVEs'), text);
+          assert.ok(!text.includes('<details>'), text);
+        }
+        assert.ok(r.infos.includes(`${HELD}: the scan lists them, ${SCAN_URL}`), r.infos.join('\n'));
+      });
+
+      it('keeps the decision, the fix-now line, the counts and the scan link', async () => {
+        const r = await publicRun([IGNORED]);
+        for (const text of [r.summaries[0], r.comments[0].body]) {
+          assert.ok(text.includes(`**Why the gate failed**\n\n- ${failure}\n`), text);
+          assert.ok(text.includes('Fix now: **1** CVE is reachable and dangerous'), text);
+          assert.ok(text.includes('| Severity |'), text);
+          assert.ok(text.includes('1 CVE ignored by `exein-ci-config.toml`.'), text);
+          assert.ok(text.includes(`Scan [${SCAN_ID}](${SCAN_URL})`), text);
+          assert.ok(text.endsWith(`${HELD}: [the scan](${SCAN_URL}) lists them.\n`), text);
+        }
+      });
+
+      it('lists the CVEs when the repository may show them', async () => {
+        const r = await failing(false);
+        assert.equal(r.heldBackAsked, 1);
+        assert.ok(r.comments[0].body.includes('| CVE-2021-3711 | critical |'));
+      });
     });
   });
 

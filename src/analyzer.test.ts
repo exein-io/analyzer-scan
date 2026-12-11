@@ -216,6 +216,7 @@ describe('the gate, through a real process', () => {
       fileExists: fs.existsSync,
       now: Date.now,
       setFailed: () => {},
+      cveListHeldBack: async () => undefined,
     };
     const inputs: GateInputs = {
       apiKey: ENV.ANALYZER_API_KEY,

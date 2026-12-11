@@ -32057,7 +32057,7 @@ function parsePrComment(getInput) {
 const DEFAULT_ISSUE_LABEL = 'exein-gate';
 /** The branch `commit-reports` pushes to when `reports-branch` is empty. */
 const DEFAULT_REPORTS_BRANCH = 'exein-reports';
-/** `issue-on-fail`, `commit-reports` and the inputs that go with them. Read only by the gate. */
+/** `issue-on-fail`, `commit-reports`, `public-cve-list` and the inputs that go with them. Read only by the gate. */
 function parseGateOutputs(getInput) {
     return {
         issueOnFail: parseBoolean(getInput, 'issue-on-fail', false),
@@ -32066,6 +32066,7 @@ function parseGateOutputs(getInput) {
         commitReports: parseBoolean(getInput, 'commit-reports', false),
         reportsBranch: getInput('reports-branch').trim() || DEFAULT_REPORTS_BRANCH,
         publicReports: parseBoolean(getInput, 'public-reports', false),
+        publicCveList: parseBoolean(getInput, 'public-cve-list', false),
     };
 }
 
@@ -33002,12 +33003,18 @@ async function runGate(inputs, deps) {
         const blocked = !report.passed && markdownPath
             ? blockedSections(deps.readText?.(markdownPath) ?? '', (comparison?.blockingNew ?? 0) > 0)
             : '';
-        if (blocked) {
+        // In a public repository, as the issue and the reports branch, only with public-cve-list: else the counts
+        // and the scan's link.
+        const heldBack = blocked || readIgnored(report).length > 0 ? await deps.cveListHeldBack() : undefined;
+        if (heldBack) {
+            deps.log.info(`${heldBack}: the scan lists them, ${report.url}`);
+        }
+        else if (blocked) {
             deps.log.info(blocked);
         }
         const context = {
             failOnByAction: !inputs.failOn && gateConfig.failOn !== undefined,
-            ...(blocked ? { blocked } : {}),
+            ...(heldBack ? { heldBack } : blocked ? { blocked } : {}),
         };
         await deps.writeSummary(renderSummary(report, undefined, context));
         key ??= report['object-id'];
@@ -33182,8 +33189,9 @@ function renderIgnored(ignored, file, rows) {
 }
 /**
  * The job summary: the decision and why, the fix-now line, the scan and a table of the counts per severity, then
- * the CVEs that failed the gate and the ignored ones, each list cut to `MAX_CVE_ROWS`. With `object`, the comment
- * on the pull request, whose heading names the object, as a workflow may gate several.
+ * the CVEs that failed the gate and the ignored ones, each list cut to `MAX_CVE_ROWS`, or the line that says why
+ * they are held back (`SummaryContext.heldBack`). With `object`, the comment on the pull request, whose heading
+ * names the object, as a workflow may gate several.
  *
  * At most `maxBytes`: a summary over it lists fewer CVEs, down to none, so a long list never pushes out the
  * decision. Only a decision that alone is over it is cut.
@@ -33278,11 +33286,16 @@ function renderSummary(report, object, context = {}, maxBytes = MAX_SUMMARY_BYTE
     const more = (hidden) => `… and ${hidden} more: [the scan](${report.url}) lists every CVE.`;
     const render = (rows) => {
         const lists = [];
-        if (context.blocked) {
-            lists.push('', capTables(context.blocked, rows, more));
+        if (context.heldBack) {
+            lists.push('', `${context.heldBack}: [the scan](${report.url}) lists them.`);
         }
-        if (ignored.length > 0) {
-            lists.push('', ...renderIgnored(ignored, configName(report), rows));
+        else {
+            if (context.blocked) {
+                lists.push('', capTables(context.blocked, rows, more));
+            }
+            if (ignored.length > 0) {
+                lists.push('', ...renderIgnored(ignored, configName(report), rows));
+            }
         }
         return [...lines, ...lists].join('\n') + '\n';
     };
@@ -33735,6 +33748,43 @@ async function repositoryIsPrivate(payload, read) {
         return undefined;
     }
 }
+function githubApiUrl(env) {
+    return (env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
+}
+/**
+ * `repositoryIsPrivate` for the step's repository, asked once: GitHub's API with `github-token` when the event
+ * payload does not say.
+ */
+function privateRepository(ctx) {
+    const { env } = ctx;
+    const apiUrl = githubApiUrl(env);
+    let isPrivate;
+    return () => (isPrivate ??= repositoryIsPrivate(ctx.payload, async () => {
+        if (!tokenMayGo(apiUrl, env)) {
+            throw new Error(httpsWarning(apiUrl, 'not asked'));
+        }
+        return githubRequest(ctx.getInput('github-token'), ctx.fetch)('GET', `${apiUrl}/repos/${env.GITHUB_REPOSITORY ?? ''}`);
+    }));
+}
+/**
+ * `Deps.cveListHeldBack`: in a public repository, or one whose visibility can't be read, why the job summary, the
+ * pull request comment and the build log name no CVE, unless `public-cve-list` is on. Undefined in a private
+ * repository, or with `public-cve-list: true`.
+ */
+function cveListHeldBack(publicCveList, repository, privateRepo) {
+    return async () => {
+        if (publicCveList) {
+            return undefined;
+        }
+        const visible = await privateRepo();
+        if (visible === undefined) {
+            return `Could not read ${repository || 'the repository'}, so the CVEs are not listed (public-cve-list: true lists them anyway)`;
+        }
+        return visible
+            ? undefined
+            : `${repository} is public, and the job summary, the pull request comment and the build log would show the CVEs to anyone (public-cve-list: true allows it)`;
+    };
+}
 /** The GitHub events of a pull request, on which the CLI takes the label and commit from the pull request's head. */
 const PULL_REQUEST_EVENTS = [
     'pull_request',
@@ -33840,14 +33890,8 @@ function gateOutputs(ctx) {
         ctx.setSecret(token);
     }
     const repository = env.GITHUB_REPOSITORY ?? '';
-    const apiUrl = (env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
-    let isPrivate;
-    const privateRepo = () => (isPrivate ??= repositoryIsPrivate(ctx.payload, async () => {
-        if (!tokenMayGo(apiUrl, env)) {
-            throw new Error(httpsWarning(apiUrl, 'not asked'));
-        }
-        return githubRequest(token, ctx.fetch)('GET', `${apiUrl}/repos/${repository}`);
-    }));
+    const apiUrl = githubApiUrl(env);
+    const privateRepo = ctx.privateRepo ?? privateRepository(ctx);
     async function issueStep(key, report) {
         const event = env.GITHUB_EVENT_NAME ?? '';
         if (event.startsWith('pull_request')) {
@@ -34023,8 +34067,12 @@ async function main() {
         };
         // The issue and the reports commit, also only from the gate.
         let outputs;
+        // Only the gate lists CVEs.
+        let heldBack = async () => undefined;
         if (inputs.mode === 'gate') {
             const wanted = parseGateOutputs(getInput);
+            const privateRepo = privateRepository({ payload, env: process.env, getInput: getInput });
+            heldBack = cveListHeldBack(wanted.publicCveList, process.env.GITHUB_REPOSITORY ?? '', privateRepo);
             const tempDir = external_path_namespaceObject.join(process.env.RUNNER_TEMP || external_os_namespaceObject.tmpdir(), `exein-analyzer-gate-${process.pid}`);
             const markdown = defaultMarkdownPath(inputs, wanted, configFileInPlay(inputs, configLookup), tempDir);
             if (markdown) {
@@ -34041,6 +34089,7 @@ async function main() {
                 ...(inputs.junit ? { junit: inputs.junit } : {}),
                 version: scanVersion('scanId' in inputs.target ? {} : inputs.target, process.env, payload),
                 tempDir,
+                privateRepo,
             });
         }
         const analyzerPath = installAnalyzerCli(inputs.cliVersion, inputs.apiKey, inputs.apiUrl, core_namespaceObject);
@@ -34066,6 +34115,7 @@ async function main() {
             setFailed: setFailed,
             ...(prComment ? { prComment } : {}),
             ...(outputs ? { gateOutputs: outputs } : {}),
+            cveListHeldBack: heldBack,
         };
         await runMode(inputs, deps);
     }

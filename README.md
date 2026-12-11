@@ -89,7 +89,7 @@ Outcomes:
 | Failed: blocking CVEs, a scan that ended `error` or `canceled`, or a missing SBOM or VEX | fails. Outputs and summary are set |
 | No decision: bad API key, refused upload, timeout, or no fix-now count from the server | fails with the CLI's error. `scan-id` is set once the scan exists |
 
-The job summary shows CVE counts per severity, which of them block (no Blocks column at `fail-on: none`, or at `fix-now` when the server sends no split by severity or one that doesn't add up to the total), and a link to the scan. When the gate fails, the summary, the pull request comment and the build log also list the blocking CVEs (CLI v1.2.0 or later; with a config file and neither `issue-on-fail` nor `commit-reports`, only when the file sets `[report] markdown`). The lists come after the counts and the scan's link, each cut to its first 25 CVEs with a line that says how many more there are and links the scan, and they get shorter still when the comment would pass GitHub's 65,536 characters. The issue lists fewer CVEs the same way when it would pass that limit.
+The job summary shows CVE counts per severity, which of them block (no Blocks column at `fail-on: none`, or at `fix-now` when the server sends no split by severity or one that doesn't add up to the total), and a link to the scan. When the gate fails, the summary, the pull request comment and the build log also list the blocking CVEs (CLI v1.2.0 or later; with a config file and neither `issue-on-fail` nor `commit-reports`, only when the file sets `[report] markdown`). Public repositories get no CVE list, blocking or ignored, unless `public-cve-list: 'true'`, because the summary, the comment and the build log are open to anyone: a line says so and links the scan, which lists them. The lists come after the counts and the scan's link, each cut to its first 25 CVEs with a line that says how many more there are and links the scan, and they get shorter still when the comment would pass GitHub's 65,536 characters. The issue lists fewer CVEs the same way when it would pass that limit.
 
 A large image can take hours to analyze. `timeout` (default `1h`) counts from the start of the step. Set the job's `timeout-minutes` above it. A gate that times out prints the scan id so a later run can gate that scan.
 
@@ -172,7 +172,7 @@ out-dir = "analyzer-evidence"
 
 ### Pull request comment
 
-On a `pull_request` event, the gate posts its result as a comment and updates the same comment on later runs, one per object. The job needs `pull-requests: write`. If the comment fails, the step only warns. Turn it off with `pr-comment: 'false'`.
+On a `pull_request` event, the gate posts its result as a comment and updates the same comment on later runs, one per object. The job needs `pull-requests: write`. If the comment fails, the step only warns. Turn it off with `pr-comment: 'false'`. In a public repository, the comment lists no CVE unless `public-cve-list: 'true'`.
 
 ```yaml
 permissions:
@@ -262,6 +262,7 @@ From v1 to v2:
 | `junit` | | Path for the JUnit report |
 | `markdown` | | Path for the Markdown report |
 | `pr-comment` | `true` | Comment the result on pull requests |
+| `public-cve-list` | `false` | List the CVEs in the summary, comment and log of a public repository |
 | `github-token` | `github.token` | Token for the comment, issue and reports branch |
 | `issue-on-fail` | `false` | Open an issue when the gate fails |
 | `issue-label` | `exein-gate` | Label of that issue |
