@@ -49,3 +49,26 @@ jobs:
             echo "dist/ is out of date. Please run 'yarn build' and commit the changes."
             exit 1
           fi
+
+  # Editors validate exein-ci-config.toml against schema/, so it must be what
+  # the default cli-version prints. The CLI comes from the public release on
+  # exein-io/homebrew-tools, which needs no API key, so forks run this too.
+  schema:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0
+
+      - name: Schema matches the default cli-version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(yq -e '.inputs["cli-version"].default' action.yaml)
+          asset=analyzer-x86_64-unknown-linux-gnu
+          dir="$RUNNER_TEMP/analyzer-cli"
+          gh release download "analyzer-cli-$version" -R exein-io/homebrew-tools \
+            -p "$asset.tar.gz" -p "$asset.sha256" -D "$dir"
+          (cd "$dir" && sha256sum -c "$asset.sha256" && tar xzf "$asset.tar.gz")
+          if ! "$dir/analyzer" config schema | diff -u schema/exein-ci-config.v1.json -; then
+            echo "::error file=schema/exein-ci-config.v1.json::Differs from 'analyzer config schema' of CLI $version. Regenerate it: analyzer config schema > schema/exein-ci-config.v1.json"
+            exit 1
+          fi
