@@ -166,7 +166,7 @@ out-dir = "analyzer-evidence"
 - Ignore entries apply only with a severity `fail-on`, not with `fix-now`. Ignored CVEs stay in the scan and are listed as ignored in the summary and reports.
 - To mark a CVE as not affecting the image for every gate and report, send it in the build's VEX instead (`build-vex`).
 - Set `config` (or the `ANALYZER_CI_CONFIG` env var) to read the file from another path.
-- [`schema/exein-ci-config.v1.json`](schema/exein-ci-config.v1.json) gives editors completion and validation.
+- [`schema/exein-ci-config.v1.json`](schema/exein-ci-config.v1.json) gives editors completion and validation. It is the output of `analyzer config schema` of the default `cli-version`, and CI fails when they differ.
 
 ## Reports and notifications
 
