@@ -18,9 +18,3 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag
-
-      - name: Move floating major tag
-        run: |
-          MAJOR="${GITHUB_REF_NAME%%.*}"
-          git tag -f "$MAJOR" "$GITHUB_SHA"
-          git push origin "$MAJOR" --force
