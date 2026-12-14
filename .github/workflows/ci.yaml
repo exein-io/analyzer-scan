@@ -28,36 +28,10 @@ jobs:
       - name: action.yaml parses
         run: yq -e '.inputs and .outputs and .runs' action.yaml > /dev/null
 
-      - name: Lint
-        run: yarn lint
-
-      - name: Prettier
-        run: yarn prettier
-
-      - name: Typecheck
-        run: yarn typecheck
-
-      - name: Test
-        run: yarn test
-
-      - name: Build
-        run: yarn build
-
-      - name: Check dist/ is up-to-date
-        run: |
-          if ! git diff --quiet dist/; then
-            echo "dist/ is out of date. Please run 'yarn build' and commit the changes."
-            exit 1
-          fi
-
-  # Editors validate exein-ci-config.toml against schema/, so it must be what
-  # the default cli-version prints. The CLI comes from the public release on
-  # exein-io/homebrew-tools, which needs no API key, so forks run this too.
-  schema:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0
-
+      # Editors validate exein-ci-config.toml against schema/, so it must be what
+      # the default cli-version prints. The CLI comes from the public release on
+      # exein-io/homebrew-tools, which needs no API key, so forks run this too.
+      # It runs in this job because ci is the check that main requires.
       - name: Schema matches the default cli-version
         env:
           GH_TOKEN: ${{ github.token }}
@@ -77,5 +51,27 @@ jobs:
           "$dir/analyzer" config schema > "$dir/schema.json"
           if ! diff -u schema/exein-ci-config.v1.json "$dir/schema.json"; then
             echo "::error file=schema/exein-ci-config.v1.json::Differs from 'analyzer config schema' of CLI $version. Regenerate it: analyzer config schema > schema/exein-ci-config.v1.json"
+            exit 1
+          fi
+
+      - name: Lint
+        run: yarn lint
+
+      - name: Prettier
+        run: yarn prettier
+
+      - name: Typecheck
+        run: yarn typecheck
+
+      - name: Test
+        run: yarn test
+
+      - name: Build
+        run: yarn build
+
+      - name: Check dist/ is up-to-date
+        run: |
+          if ! git diff --quiet dist/; then
+            echo "dist/ is out of date. Please run 'yarn build' and commit the changes."
             exit 1
           fi
