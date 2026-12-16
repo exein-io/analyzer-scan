@@ -70,7 +70,7 @@ inputs:
     description: 'Gate: gate this scan made earlier instead of uploading an image. gate status needs it, as the scan to check'
     required: false
   fail-on:
-    description: 'Gate: what blocks. Unset, the default: from exein-ci-config.toml when there is one, else fix-now. An input wins over the file. fix-now, the default since v3, blocks on any fix-now CVE (reachable and dangerous), whatever its severity; it needs CLI v1.2.0 or later and a server that sends the fix-now count, and an older one exits 2, no decision, which fails the step. critical (the default of v2), high, medium or low: the lowest severity that blocks when reachable or unresolved. none reports only, for pipelines that gate on something else: no CVE fails the step, and blocking is 0'
+    description: 'Gate: what blocks. Unset, the default: from exein-ci-config.toml when there is one, else fix-now. An input wins over the file. fix-now, the default since v3, blocks on any fix-now CVE (reachable and dangerous), whatever its severity; it needs CLI v1.2.0 or later and a server that sends the fix-now count, and an older one exits 2, no decision, which fails the step. critical (the default of v2), high, medium or low: the lowest severity that blocks when reachable or inconclusive. none reports only, for pipelines that gate on something else: no CVE fails the step, and blocking is 0'
     required: false
   find-timeout:
     description: 'Gate by object-key without an upload: how long the CLI looks again for the scan of the commit while it is not listed yet, such as 2m, or 0 to look once. Defaults to the CLI default, 2m. Needs CLI v1.2.0 or later'
@@ -82,7 +82,7 @@ inputs:
     description: 'Gate: path to write the decision to as Markdown, passed as --markdown to analyzer scan gate: the summary, why the gate failed, the blocking CVEs, the counts and the evidence files. Written whether the gate passes, fails or gives no result. For an issue, a release or a commit. Empty (the default) writes none. Needs CLI v1.2.0 or later'
     required: false
   fail-on-new:
-    description: 'Gate: compare the scan with base-scan, and fail on a new CVE at this severity or above that is reachable or unresolved: critical, high, medium or low. Empty (the default) compares nothing. Needs base-scan, and CLI v1.2.0 or later. Sets new, fixed, remaining and new-blocking'
+    description: 'Gate: compare the scan with base-scan, and fail on a new CVE at this severity or above that is reachable or inconclusive: critical, high, medium or low. Empty (the default) compares nothing. Needs base-scan, and CLI v1.2.0 or later. Sets new, fixed, remaining and new-blocking'
     required: false
   base-scan:
     description: 'Gate: id of the scan to compare with, such as the scan of the last release of the same object. Needs fail-on-new, and CLI v1.2.0 or later'
@@ -152,7 +152,7 @@ outputs:
   cve-counts:
     description: 'Gate: the CVE counts per severity, as JSON'
   blocking:
-    description: 'Gate: number of reachable + unresolved CVEs at fail-on or above, or of fix-now CVEs with fail-on fix-now; empty when the scan has no counts, or with fail-on fix-now when the server sends no fix-now count'
+    description: 'Gate: number of reachable + inconclusive CVEs at fail-on or above, or of fix-now CVEs with fail-on fix-now; empty when the scan has no counts, or with fail-on fix-now when the server sends no fix-now count'
   fix-now:
     description: 'Gate: number of fix-now CVEs (reachable and dangerous: in CISA KEV or above the EPSS threshold), at any fail-on; empty when the server sends no fix-now count'
   ignored:
@@ -164,7 +164,7 @@ outputs:
   remaining:
     description: 'Gate with fail-on-new: number of CVEs in both scans. Empty when no comparison ran'
   new-blocking:
-    description: 'Gate with fail-on-new: number of new CVEs at fail-on-new or above that are reachable or unresolved, the ones that fail the gate. Empty when no comparison ran'
+    description: 'Gate with fail-on-new: number of new CVEs at fail-on-new or above that are reachable or inconclusive, the ones that fail the gate. Empty when no comparison ran'
   scan-status:
     description: 'Gate and gate status: the status of the scan: pending, in-progress, success, error or canceled'
   finished:

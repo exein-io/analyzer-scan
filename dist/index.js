@@ -33073,7 +33073,7 @@ function blocksColumn(failOn, fixNow) {
         if (!fixNow || !SEVERITY_ROWS.some((s) => typeof fixNow[s] === 'number')) {
             return undefined;
         }
-        const note = 'Blocks: the fix-now CVEs, the ones that fail the gate at fail-on `fix-now`.';
+        const note = 'Blocks: the Fix Now CVEs — they fail the gate.';
         // A total of none wins over its split, as on the fix-now line.
         if (fixNow.total === 0) {
             return { cell: () => '0', note };
@@ -33087,7 +33087,7 @@ function blocksColumn(failOn, fixNow) {
     const gated = new Set(gatedSeverities(failOn));
     return {
         cell: (s, n) => (gated.has(s) ? bold(n) : '–'),
-        note: `Blocks: the reachable and unresolved CVEs, the ones that fail the gate at fail-on \`${failOn}\`. ` +
+        note: `Blocks: the reachable and inconclusive CVEs at \`${failOn}\` or above — they fail the gate. ` +
             `– marks a severity that fail-on \`${failOn}\` doesn't gate.`,
     };
 }
@@ -33139,18 +33139,194 @@ function configName(report) {
 function failOnSource(report, context) {
     const source = report.sources?.['fail-on'];
     if (context.failOnByAction) {
-        return "the action's default";
+        return 'action default';
     }
     switch (source) {
         case 'flag':
-            return 'the fail-on input';
+            return 'fail-on input';
         case 'file':
             return codeSpan(configName(report));
         case 'default':
-            return "the CLI's default";
+            return 'CLI default';
         default:
             return undefined;
     }
+}
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/**
+ * A server timestamp for people: `11 Dec 2026, 09:46 UTC`, or `10 Dec 2026` with `dateOnly`. What doesn't parse
+ * as a date stays as it was, as HTML text.
+ */
+function humanTime(s, dateOnly = false) {
+    const d = new Date(s);
+    if (!/^\d{4}-\d{2}-\d{2}/.test(s) || Number.isNaN(d.getTime())) {
+        return htmlText(s);
+    }
+    const date = `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+    const pad = (n) => String(n).padStart(2, '0');
+    return dateOnly ? date : `${date}, ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+}
+/** The cells of a Markdown table row, as written: a backslash escape, such as `\|`, stays in its cell. */
+function rowCells(row) {
+    const cells = [];
+    let current = '';
+    const body = row.trim().replace(/^\|/, '');
+    for (let i = 0; i < body.length; i++) {
+        const c = body[i];
+        if (c === '\\' && i + 1 < body.length) {
+            current += c + body[i + 1];
+            i++;
+        }
+        else if (c === '|') {
+            cells.push(current.trim());
+            current = '';
+        }
+        else {
+            current += c;
+        }
+    }
+    if (current.trim()) {
+        cells.push(current.trim());
+    }
+    return cells;
+}
+/** The header of the CLI's tables of CVEs, `Components` for the blocking CVEs, `Component` for the new ones. */
+const CLI_CVE_HEADER = /^\| CVE \| Severity \| Reachability \| Fix now \| Components? \|$/;
+/**
+ * Why a CVE of the CLI's table blocks, from its Fix now and Reachability cells. Under fail-on `fix-now` (`byFixNow`)
+ * a CVE blocks for its danger, as the CLI names it: `CISA KEV, EPSS 0.95`. Under a severity rule, `fail-on` or
+ * `fail-on-new`, it blocks for its reachability, `Reachable` or `Inconclusive`; a Fix Now CVE says so in brackets,
+ * `Reachable (also Fix Now: EPSS 0.95)`, as that is not why it blocks there.
+ */
+function blocksBecause(fixNow, tier, byFixNow) {
+    const why = /^yes \((.*)\)$/.exec(fixNow);
+    const danger = why ? why[1].replace(/^in /, '') : undefined;
+    const isFixNow = fixNow === 'yes' || why !== null;
+    // The CLI writes the server's tier, `unresolved`; the Analyzer UI calls it Inconclusive.
+    const reachability = tier === 'unresolved' ? 'Inconclusive' : capitalize(tier);
+    if (byFixNow && isFixNow) {
+        return danger ?? 'Fix Now';
+    }
+    if (!isFixNow) {
+        return reachability;
+    }
+    return `${reachability} (also Fix Now${danger ? `: ${danger}` : ''})`;
+}
+/**
+ * The CLI's table of CVEs (`| CVE | Severity | Reachability | Fix now | Components |`) as the comment shows it:
+ * `| CVE | Severity | Component | Blocks because |`. Its cells come escaped from the CLI and stay as they are. A
+ * table of another shape, as from another CLI, stays as it is.
+ */
+function reshapeTable(lines, isNew, byFixNow) {
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+        if (!CLI_CVE_HEADER.test(lines[i].trim())) {
+            out.push(lines[i]);
+            i++;
+            continue;
+        }
+        out.push('| CVE | Severity | Component | Blocks because |', '|---|---|---|---|');
+        i += 2;
+        while (i < lines.length && lines[i].startsWith('|')) {
+            const [cve = '', severity = '', tier = '', fixNow = '', component = ''] = rowCells(lines[i]);
+            const because = blocksBecause(fixNow, tier, byFixNow && !isNew);
+            out.push(
+            // A new CVE blocks under fail-on-new, a severity rule: `New, reachable`.
+            `| ${cve} | ${capitalize(severity)} | ${component} | ${isNew ? `New, ${because.charAt(0).toLowerCase()}${because.slice(1)}` : because} |`);
+            i++;
+        }
+    }
+    return out;
+}
+/**
+ * The CVEs that failed the gate, as `blockedSections` takes them from the CLI's report.md and `capTables` cut them,
+ * laid out for the comment: the blocking CVEs without their heading, as the headline says what blocks, and the new
+ * ones under a line that names the base scan, each table as `reshapeTable` gives it.
+ */
+function reshapeBlocked(blocked) {
+    return blocked
+        .split(/\n(?=### )/)
+        .map((section) => {
+        const [heading = '', ...rest] = section.split('\n');
+        const body = rest.join('\n').replace(/^\n+/, '').split('\n');
+        if (heading.startsWith('### Blocking CVEs')) {
+            // The CLI names the rule in the heading: `### Blocking CVEs at fail-on fix-now`.
+            return reshapeTable(body, false, /fail-on fix-now\s*$/.test(heading)).join('\n');
+        }
+        const base = /^### New CVE findings against base scan (\S+)/.exec(heading);
+        if (base) {
+            // The comparison's totals are in the details; the CLI's own line of them is left out here.
+            const rows = body.filter((line) => !line.startsWith('CVE findings:'));
+            return [
+                `**New CVEs that block, against base scan ${codeSpan(base[1])}**`,
+                '',
+                ...reshapeTable(rows, true, false),
+            ]
+                .join('\n')
+                .replace(/\n{3,}/g, '\n\n');
+        }
+        return section;
+    })
+        .join('\n\n')
+        .trim();
+}
+function plural(n, one, many) {
+    return n === 1 ? one : many;
+}
+/** The split per severity of the blocking CVEs, such as `: 1 critical, 5 high`, when it adds up to `total`. */
+function splitText(total, per) {
+    const parts = SEVERITY_ROWS.filter((s) => (per[s] ?? 0) > 0);
+    if (parts.length === 0 || SEVERITY_ROWS.reduce((sum, s) => sum + (per[s] ?? 0), 0) !== total) {
+        return '';
+    }
+    return `: ${parts.map((s) => `${per[s]} ${s}`).join(', ')}`;
+}
+/**
+ * The headline under the heading: how many CVEs block this release and why they count. Empty when the gate
+ * gives no count, as for a scan that ended in error: its failures say why.
+ */
+function headline(report, fixNow, comparison) {
+    const failOn = report['fail-on'];
+    const counts = report['cve-counts'];
+    const lines = [];
+    if (failOn === 'none') {
+        lines.push(comparison
+            ? 'fail-on `none`: only new CVEs against the base scan fail the step.'
+            : "fail-on `none`: report only, CVEs don't fail the step.");
+    }
+    else if (failOn === 'fix-now') {
+        const n = typeof report.blocking === 'number' ? report.blocking : fixNow?.total;
+        if (n === 0) {
+            lines.push('**No Fix Now CVE blocks this release.**');
+        }
+        else if (n !== undefined) {
+            const split = fixNow && fixNow.total === n ? splitText(n, fixNow) : '';
+            lines.push(`**${n} Fix Now ${plural(n, 'CVE blocks', 'CVEs block')} this release** — reachable and in CISA KEV or above ` +
+                `the EPSS threshold${split}.`);
+        }
+    }
+    else if (typeof report.blocking === 'number') {
+        const n = report.blocking;
+        if (n === 0) {
+            lines.push(`**No CVE at \`${failOn}\` or above blocks this release** — none is reachable or inconclusive` +
+                `${readIgnored(report).length > 0 ? ' after the ignore list' : ''}.`);
+        }
+        else {
+            // The counts are from before the ignore list, so they split the total only when nothing was ignored.
+            const per = counts && readIgnored(report).length === 0
+                ? Object.fromEntries(gatedSeverities(failOn).map((s) => [s, counts[s].reachable + counts[s].unresolved]))
+                : {};
+            lines.push(`**${n} ${plural(n, 'CVE', 'CVEs')} at \`${failOn}\` or above ${plural(n, 'blocks', 'block')} this release** — ` +
+                `reachable or inconclusive${splitText(n, per)}.`);
+        }
+    }
+    const k = comparison?.blockingNew;
+    if (comparison && k !== undefined && k > 0) {
+        lines.push(`**${k} new ${plural(k, 'CVE', 'CVEs')} ${plural(k, 'blocks', 'block')} this release** against base scan ` +
+            `${codeSpan(comparison.baseScan)}.`);
+    }
+    return lines.flatMap((l) => [l, '']);
 }
 /** `s` as HTML text on one line: inside an HTML block, such as `<summary>`, Markdown escapes show as written. */
 function htmlText(s) {
@@ -33188,10 +33364,11 @@ function renderIgnored(ignored, file, rows) {
     ];
 }
 /**
- * The job summary: the decision and why, the fix-now line, the scan and a table of the counts per severity, then
- * the CVEs that failed the gate and the ignored ones, each list cut to `MAX_CVE_ROWS`, or the line that says why
- * they are held back (`SummaryContext.heldBack`). With `object`, the comment on the pull request, whose heading
- * names the object, as a workflow may gate several.
+ * The job summary, and with `object` the comment on the pull request, whose heading names the object, as a
+ * workflow may gate several. As the issue exein-io/roadmap#947 lays it out: the decision; a headline of what
+ * blocks this release; the CVEs that block, cut to `MAX_CVE_ROWS`, or the line that says why they are held back
+ * (`SummaryContext.heldBack`); what to do next with the scan's link; then, folded, the counts per severity, what
+ * they mean and the scan's details; and last the folded list of ignored CVEs.
  *
  * At most `maxBytes`: a summary over it lists fewer CVEs, down to none, so a long list never pushes out the
  * decision. Only a decision that alone is over it is cut.
@@ -33200,111 +33377,120 @@ function renderSummary(report, object, context = {}, maxBytes = MAX_SUMMARY_BYTE
     const failOn = report['fail-on'];
     const counts = report['cve-counts'];
     const ignored = readIgnored(report);
-    const lines = [
-        `## Exein Analyzer release gate: ${report.passed ? 'passed' : 'failed'}${object ? ` for ${codeSpan(object)}` : ''}`,
-        '',
-    ];
     const comparison = readComparison(report.comparison);
-    if (failOn === 'none' && comparison) {
-        lines.push('fail-on `none`: only new CVEs against the base scan fail the step.', '');
-    }
-    else if (failOn === 'none') {
-        lines.push("fail-on `none`: report only, CVEs don't fail the step.", '');
-    }
-    else if (report.passed && failOn === 'fix-now') {
-        lines.push('No fix-now CVE blocks at fail-on `fix-now`.', '');
-    }
-    else if (report.passed) {
-        lines.push(`No CVEs at fail-on \`${failOn}\` or above are reachable or unresolved.`, '');
-    }
-    if (report.failures.length > 0) {
-        lines.push('**Why the gate failed**', '', ...report.failures.map((f) => `- ${f}`), '');
-    }
-    const source = failOnSource(report, context);
-    if (source) {
-        lines.push(`fail-on \`${failOn}\` from ${source}.`, '');
+    const fixNow = reportFixNow(report);
+    const head = [
+        `## Exein Analyzer release gate: ${report.passed ? 'passed' : 'failed'}${object ? ` — ${codeSpan(object)}` : ''}`,
+        '',
+        ...headline(report, fixNow, comparison),
+    ];
+    // The headline names what blocks; without a count to name, the failures say why at the top.
+    const named = (typeof report.blocking === 'number' && report.blocking > 0) || (comparison?.blockingNew ?? 0) > 0;
+    const failures = report.failures.length > 0
+        ? ['**Why the gate failed**', '', ...report.failures.map((f) => `- ${f}`), '']
+        : [];
+    if (!named) {
+        head.push(...failures);
     }
     if (ignored.length > 0) {
-        // The verdict counts after the ignore list; the table below counts every CVE.
+        // The verdict counts after the ignore list; the table in the details counts every CVE.
         const before = report['blocking-before-ignores'];
         const blocking = report.blocking;
-        lines.push(`Blocking: ${typeof blocking === 'number' ? (blocking > 0 ? `**${blocking}**` : '0') : 'unknown'} after the ignore list` +
+        head.push(`Blocking: ${typeof blocking === 'number' ? (blocking > 0 ? `**${blocking}**` : '0') : 'unknown'} after the ignore list` +
             `${typeof before === 'number' ? ` (${before} before)` : ''}; ` +
-            `${ignoredCount(ignored)} ${ignoredCount(ignored) === 1 ? 'CVE' : 'CVEs'} ignored by ${codeSpan(configName(report))}.`, '');
+            `${ignoredCount(ignored)} ${plural(ignoredCount(ignored), 'CVE', 'CVEs')} ignored by ${codeSpan(configName(report))}.`, '');
     }
-    const fixNow = reportFixNow(report);
-    if (fixNow !== undefined) {
+    const blocks = named || !!context.blocked;
+    const scanLink = `[View scan](${report.url})`;
+    // Ignore entries apply to a severity fail-on only, not to fix-now.
+    const next = report.passed
+        ? scanLink
+        : blocks
+            ? `Upgrade or patch the affected components${failOn === 'fix-now' ? '' : `, or ignore a CVE with a reason and an expiry in ${codeSpan(configName(report))}`} → ${scanLink}`
+            : `See why in the scan → ${scanLink}`;
+    const details = ['<details>', '<summary>Severity breakdown and scan details</summary>', ''];
+    if (counts) {
+        const column = blocksColumn(failOn, fixNow);
+        details.push(`| Severity | All | Reachable | Unreachable | Inconclusive |${column ? ' Blocks |' : ''}`, `|---|---:|---:|---:|---:|${column ? '---:|' : ''}`, ...SEVERITY_ROWS.map((s) => {
+            const t = counts[s];
+            const cell = column ? ` ${column.cell(s, t.reachable + t.unresolved)} |` : '';
+            return `| ${capitalize(s)} | ${t.all} | ${t.reachable} | ${t.unreachable} | ${t.unresolved} |${cell}`;
+        }), '', 'Reachable: the vulnerable code path can be triggered in this build. Inconclusive: the analysis could not ' +
+            'decide, or has not classified the CVE yet.');
+        if (column) {
+            details.push('', column.note);
+        }
+        if (ignored.length > 0) {
+            details.push('', `The table counts every CVE, before the ignore list${column ? ', so Blocks can count CVEs it cleared' : ''}.`);
+        }
+        if (counts.classification === 'not-applicable') {
+            details.push('', 'This scan has no reachability classification, so each of its CVEs counts as inconclusive.');
+        }
+    }
+    else {
+        const reason = report['no-counts-reason'];
+        details.push(`The scan has no CVE counts${reason ? `: ${reason}` : '.'}`);
+    }
+    // At fail-on fix-now the headline already counts them.
+    if (fixNow !== undefined && failOn !== 'fix-now') {
         const { total } = fixNow;
         // A split that contradicts a total of none is not shown.
         const split = total > 0
             ? SEVERITY_ROWS.filter((sev) => (fixNow[sev] ?? 0) > 0).map((sev) => `${fixNow[sev]} ${sev}`)
             : [];
-        // Bold only where they fail the gate; under any other fail-on the line says they don't, as the CLI does.
-        const gates = failOn === 'fix-now';
-        const notGating = !gates && total > 0
+        const notGating = total > 0
             ? ` ${total === 1 ? "It doesn't" : "They don't"} fail the gate at fail-on \`${failOn}\`.`
             : '';
-        lines.push(`Fix now: ${gates && total > 0 ? `**${total}**` : total} ${total === 1 ? 'CVE is' : 'CVEs are'} reachable and dangerous (in CISA KEV or above the EPSS threshold)${split.length > 0 ? `: ${split.join(', ')}` : ''}.${notGating}`, '');
+        details.push('', `Fix Now: ${total} ${total === 1 ? 'CVE is' : 'CVEs are'} reachable and in CISA KEV or above the EPSS threshold${split.length > 0 ? `: ${split.join(', ')}` : ''}.${notGating}`);
     }
     if (comparison) {
-        lines.push(renderComparisonLine(comparison), '');
+        details.push('', renderComparisonLine(comparison));
     }
-    if (!counts) {
-        const reason = report['no-counts-reason'];
-        lines.push(`The scan has no CVE counts${reason ? `: ${reason}` : '.'}`, '');
-    }
-    let scanLine = `Scan [${report['scan-id']}](${report.url}), status \`${report.status}\`.`;
-    if (counts) {
-        scanLine +=
-            ` Classification \`${counts.classification}\`${counts.settled ? '' : ', not settled'}, ` +
-                `checked at ${counts['checked-at']}${counts['catalog-as-of'] ? `, catalog as of ${counts['catalog-as-of']}` : ''}.`;
-    }
-    lines.push(scanLine);
-    if (counts) {
-        const blocks = blocksColumn(failOn, fixNow);
-        lines.push('', `| Severity | All | Reachable | Unreachable | Unresolved |${blocks ? ' Blocks |' : ''}`, `|---|---:|---:|---:|---:|${blocks ? '---:|' : ''}`, ...SEVERITY_ROWS.map((s) => {
-            const t = counts[s];
-            const cell = blocks ? ` ${blocks.cell(s, t.reachable + t.unresolved)} |` : '';
-            return `| ${capitalize(s)} | ${t.all} | ${t.reachable} | ${t.unreachable} | ${t.unresolved} |${cell}`;
-        }));
-        if (blocks) {
-            lines.push('', blocks.note);
-        }
-        if (ignored.length > 0) {
-            lines.push('', `The table counts every CVE, before the ignore list${blocks ? ', so Blocks can count CVEs it cleared' : ''}.`);
-        }
-        if (counts.classification === 'not-applicable') {
-            lines.push('', 'This scan has no reachability classification, so each of its CVEs counts as unresolved.');
-        }
+    if (named && failures.length > 0) {
+        details.push('', ...failures.slice(0, -1));
     }
     if (!report['report-path']) {
         // The CLI's warnings name the missing report and why.
         const why = report.warnings.length > 0 ? report.warnings.join('; ') : 'The PDF report is missing';
-        lines.push('', `${why}. The gate does not need it.`);
+        details.push('', `${why}. The gate does not need it.`);
     }
-    // The lists last, so a cut never takes the decision, the counts or the scan's link.
+    const facts = [
+        `Scan [${report['scan-id'].slice(0, 8)}…](${report.url})`,
+        `status \`${report.status}\``,
+        ...(counts
+            ? [
+                `checked ${humanTime(counts['checked-at'])}`,
+                ...(counts['catalog-as-of']
+                    ? [`CVE catalog as of ${humanTime(counts['catalog-as-of'], true)}`]
+                    : []),
+                `classification \`${counts.classification}\`${counts.settled ? '' : ', not settled'}`,
+            ]
+            : []),
+    ];
+    const source = failOnSource(report, context);
+    facts.push(`fail-on: \`${failOn}\`${source ? ` (${source})` : ''}`);
+    details.push('', facts.join(' · '), '', '</details>');
+    // The CVE lists are the only part that shrinks, so a cut never takes the decision, the counts or the link.
     const more = (hidden) => `… and ${hidden} more: [the scan](${report.url}) lists every CVE.`;
     const render = (rows) => {
-        const lists = [];
+        const list = [];
         if (context.heldBack) {
-            lists.push('', `${context.heldBack}: [the scan](${report.url}) lists them.`);
+            list.push(`${context.heldBack}: [the scan](${report.url}) lists them.`, '');
         }
-        else {
-            if (context.blocked) {
-                lists.push('', capTables(context.blocked, rows, more));
-            }
-            if (ignored.length > 0) {
-                lists.push('', ...renderIgnored(ignored, configName(report), rows));
-            }
+        else if (context.blocked) {
+            list.push(reshapeBlocked(capTables(context.blocked, rows, more)), '');
         }
-        return [...lines, ...lists].join('\n') + '\n';
+        const tail = !context.heldBack && ignored.length > 0
+            ? ['', ...renderIgnored(ignored, configName(report), rows)]
+            : [];
+        return [...head, ...list, next, '', ...details, ...tail].join('\n') + '\n';
     };
     const fits = fitRows(render, MAX_CVE_ROWS, maxBytes);
     if (fits !== undefined) {
         return fits;
     }
     const cut = '\n\n(cut to fit: the build log has the whole decision)\n';
-    // A cut inside the folded list of ignored CVEs closes it, or the notice would fold away too.
+    // A cut inside a folded part closes it, or the notice would fold away too.
     const close = '\n\n</details>';
     const kept = cutToBytes(render(0), maxBytes - byteLength(cut) - byteLength(close));
     const open = (kept.match(/^<details>$/gm) ?? []).length > (kept.match(/^<\/details>$/gm) ?? []).length;

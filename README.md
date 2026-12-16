@@ -76,7 +76,7 @@ With `gate: 'true'`, the step uploads the image, waits for the scan to finish, d
 | `fail-on` | Blocks on |
 |---|---|
 | `fix-now` (default) | any fix-now CVE: reachable, and in CISA KEV or above the EPSS threshold, at any severity |
-| `critical`, `high`, `medium`, `low` | a CVE at that severity or above that is reachable or unresolved |
+| `critical`, `high`, `medium`, `low` | a CVE at that severity or above that is reachable or inconclusive (the Analyzer UI's word; `unresolved` in `cve-counts`) |
 | `none` | nothing. The step waits and downloads the evidence only |
 
 A CVE that the VEX marks `not_affected`, `resolved`, `resolved_with_pedigree` or `false_positive` never blocks.
@@ -89,7 +89,7 @@ Outcomes:
 | Failed: blocking CVEs, a scan that ended `error` or `canceled`, or a missing SBOM or VEX | fails. Outputs and summary are set |
 | No decision: bad API key, refused upload, timeout, or no fix-now count from the server | fails with the CLI's error. `scan-id` is set once the scan exists |
 
-The job summary shows CVE counts per severity, which of them block (no Blocks column at `fail-on: none`, or at `fix-now` when the server sends no split by severity or one that doesn't add up to the total), and a link to the scan. When the gate fails, the summary, the pull request comment and the build log also list the blocking CVEs (CLI v1.2.0 or later; with a config file and neither `issue-on-fail` nor `commit-reports`, only when the file sets `[report] markdown`). Public repositories get no CVE list, blocking or ignored, unless `public-cve-list: 'true'`, because the summary, the comment and the build log are open to anyone: a line says so and links the scan, which lists them. The lists come after the counts and the scan's link, each cut to its first 25 CVEs with a line that says how many more there are and links the scan, and they get shorter still when the comment would pass GitHub's 65,536 characters. The issue lists fewer CVEs the same way when it would pass that limit.
+The job summary and the pull request comment open with the decision and a headline of what blocks the release, such as **9 Fix Now CVEs block this release**, then a table of the blocking CVEs (CVE, severity, component, and why each blocks: at `fail-on: fix-now` its CISA KEV listing or EPSS score, under a severity rule its reachability), what to do next with a link to the scan, and a folded section with the CVE counts per severity, which of them block (no Blocks column at `fail-on: none`, or at `fix-now` when the server sends no split by severity or one that doesn't add up to the total), and the scan's details. The build log also lists the blocking CVEs. The CVE list needs CLI v1.2.0 or later; with a config file and neither `issue-on-fail` nor `commit-reports`, only when the file sets `[report] markdown`. Public repositories get no CVE list, blocking or ignored, unless `public-cve-list: 'true'`, because the summary, the comment and the build log are open to anyone: a line says so and links the scan, which lists them. Each list is cut to its first 25 CVEs with a line that says how many more there are and links the scan, and gets shorter still when the comment would pass GitHub's 65,536 characters. The issue lists fewer CVEs the same way when it would pass that limit.
 
 A large image can take hours to analyze. `timeout` (default `1h`) counts from the start of the step. Set the job's `timeout-minutes` above it. A gate that times out prints the scan id so a later run can gate that scan.
 
@@ -283,7 +283,7 @@ The action verifies the CLI archive against the release's sha256 file and fails 
 | `scan-status` | `pending`, `in-progress`, `success`, `error` or `canceled` |
 | `finished` | `gate: status`: `'true'` once the scan has ended |
 | `sbom-path`, `vex-path`, `report-path` | Downloaded evidence |
-| `cve-counts` | JSON counts per severity: all, reachable, unreachable, unresolved |
+| `cve-counts` | JSON counts per severity: all, reachable, unreachable, unresolved (Inconclusive in the Analyzer UI) |
 | `blocking` | Number of blocking CVEs |
 | `fix-now` | Number of fix-now CVEs |
 | `ignored` | CVEs cleared by the config's ignore list |
