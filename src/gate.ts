@@ -545,18 +545,23 @@ function rowCells(row: string): string[] {
 const CLI_CVE_HEADER = /^\| CVE \| Severity \| Reachability \| Fix now \| Components? \|$/;
 
 /**
- * Why a CVE of the CLI's table blocks, from its Fix now and Reachability cells: `CISA KEV, EPSS 0.95` for a Fix
- * Now CVE, as the CLI names its danger, else its reachability.
+ * Why a CVE of the CLI's table blocks, from its Fix now and Reachability cells. Under fail-on `fix-now` (`byFixNow`)
+ * a CVE blocks for its danger, as the CLI names it: `CISA KEV, EPSS 0.95`. Under a severity rule, `fail-on` or
+ * `fail-on-new`, it blocks for its reachability, `Reachable` or `Unresolved`; a Fix Now CVE says so in brackets,
+ * `Reachable (also Fix Now: EPSS 0.95)`, as that is not why it blocks there.
  */
-function blocksBecause(fixNow: string, tier: string): string {
+function blocksBecause(fixNow: string, tier: string, byFixNow: boolean): string {
   const why = /^yes \((.*)\)$/.exec(fixNow);
-  if (why) {
-    return why[1]!.replace(/^in /, '');
+  const danger = why ? why[1]!.replace(/^in /, '') : undefined;
+  const isFixNow = fixNow === 'yes' || why !== null;
+  const reachability = capitalize(tier);
+  if (byFixNow && isFixNow) {
+    return danger ?? 'Fix Now';
   }
-  if (fixNow === 'yes') {
-    return 'Fix Now';
+  if (!isFixNow) {
+    return reachability;
   }
-  return capitalize(tier);
+  return `${reachability} (also Fix Now${danger ? `: ${danger}` : ''})`;
 }
 
 /**
@@ -564,7 +569,7 @@ function blocksBecause(fixNow: string, tier: string): string {
  * `| CVE | Severity | Component | Blocks because |`. Its cells come escaped from the CLI and stay as they are. A
  * table of another shape, as from another CLI, stays as it is.
  */
-function reshapeTable(lines: string[], isNew: boolean): string[] {
+function reshapeTable(lines: string[], isNew: boolean, byFixNow: boolean): string[] {
   const out: string[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -577,9 +582,10 @@ function reshapeTable(lines: string[], isNew: boolean): string[] {
     i += 2;
     while (i < lines.length && lines[i]!.startsWith('|')) {
       const [cve = '', severity = '', tier = '', fixNow = '', component = ''] = rowCells(lines[i]!);
-      const because = blocksBecause(fixNow, tier);
+      const because = blocksBecause(fixNow, tier, byFixNow && !isNew);
       out.push(
-        `| ${cve} | ${capitalize(severity)} | ${component} | ${isNew ? `New, ${because}` : because} |`,
+        // A new CVE blocks under fail-on-new, a severity rule: `New, reachable`.
+        `| ${cve} | ${capitalize(severity)} | ${component} | ${isNew ? `New, ${because.charAt(0).toLowerCase()}${because.slice(1)}` : because} |`,
       );
       i++;
     }
@@ -599,7 +605,8 @@ export function reshapeBlocked(blocked: string): string {
       const [heading = '', ...rest] = section.split('\n');
       const body = rest.join('\n').replace(/^\n+/, '').split('\n');
       if (heading.startsWith('### Blocking CVEs')) {
-        return reshapeTable(body, false).join('\n');
+        // The CLI names the rule in the heading: `### Blocking CVEs at fail-on fix-now`.
+        return reshapeTable(body, false, /fail-on fix-now\s*$/.test(heading)).join('\n');
       }
       const base = /^### New CVE findings against base scan (\S+)/.exec(heading);
       if (base) {
@@ -608,7 +615,7 @@ export function reshapeBlocked(blocked: string): string {
         return [
           `**New CVEs that block, against base scan ${codeSpan(base[1]!)}**`,
           '',
-          ...reshapeTable(rows, true),
+          ...reshapeTable(rows, true, false),
         ]
           .join('\n')
           .replace(/\n{3,}/g, '\n\n');

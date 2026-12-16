@@ -2191,6 +2191,41 @@ describe('reshapeBlocked', () => {
     );
   });
 
+  it('gives the reachability under a severity rule, with a Fix Now CVE noted, not its EPSS as the reason', () => {
+    const blocked = [
+      '### Blocking CVEs at fail-on high',
+      '',
+      '| CVE | Severity | Reachability | Fix now | Components |',
+      '|---|---|---|---|---|',
+      '| CVE-1 | critical | reachable | yes (EPSS 0.8858) | openssl 3.0.1 |',
+      '| CVE-2 | high | unresolved | no | zlib 1.2 |',
+      '| CVE-3 | high | reachable | yes | musl 1.1 |',
+    ].join('\n');
+    assert.equal(
+      reshapeBlocked(blocked),
+      [
+        '| CVE | Severity | Component | Blocks because |',
+        '|---|---|---|---|',
+        '| CVE-1 | Critical | openssl 3.0.1 | Reachable (also Fix Now: EPSS 0.8858) |',
+        '| CVE-2 | High | zlib 1.2 | Unresolved |',
+        '| CVE-3 | High | musl 1.1 | Reachable (also Fix Now) |',
+      ].join('\n'),
+    );
+  });
+
+  it('gives a new Fix Now CVE its reachability too, as fail-on-new is a severity rule', () => {
+    const blocked = [
+      '### New CVE findings against base scan b',
+      '',
+      '| CVE | Severity | Reachability | Fix now | Component |',
+      '|---|---|---|---|---|',
+      '| CVE-9 | high | reachable | yes | zlib 1.2 |',
+    ].join('\n');
+    assert.ok(
+      reshapeBlocked(blocked).endsWith('| CVE-9 | High | zlib 1.2 | New, reachable (also Fix Now) |'),
+    );
+  });
+
   it('names the base scan of the new CVEs, and leaves out the totals the details give', () => {
     const blocked = [
       '### New CVE findings against base scan b-1',
@@ -2208,7 +2243,7 @@ describe('reshapeBlocked', () => {
         '',
         '| CVE | Severity | Component | Blocks because |',
         '|---|---|---|---|',
-        '| CVE-9 | High | zlib 1.2 | New, Reachable |',
+        '| CVE-9 | High | zlib 1.2 | New, reachable |',
       ].join('\n'),
     );
   });
