@@ -953,7 +953,7 @@ describe('gate: true', () => {
     });
 
     it('shows the counts per severity, with no Blocks column', () => {
-      assert.ok(r.summaries[0].includes('| Severity | All | Reachable | Unreachable | Unresolved |\n'));
+      assert.ok(r.summaries[0].includes('| Severity | All | Reachable | Unreachable | Inconclusive |\n'));
       assert.ok(r.summaries[0].includes('| Critical | 3 | 1 | 1 | 1 |\n'));
       assert.ok(!r.summaries[0].includes('Blocks'));
     });
@@ -1473,14 +1473,14 @@ describe('renderSummary', () => {
       [
         '## Exein Analyzer release gate: passed',
         '',
-        '**No CVE at `critical` or above blocks this release** — none is reachable or unresolved.',
+        '**No CVE at `critical` or above blocks this release** — none is reachable or inconclusive.',
         '',
         `[View scan](${SCAN_URL})`,
         '',
         '<details>',
         '<summary>Severity breakdown and scan details</summary>',
         '',
-        '| Severity | All | Reachable | Unreachable | Unresolved | Blocks |',
+        '| Severity | All | Reachable | Unreachable | Inconclusive | Blocks |',
         '|---|---:|---:|---:|---:|---:|',
         '| Critical | 0 | 0 | 0 | 0 | 0 |',
         '| High | 1 | 1 | 0 | 0 | – |',
@@ -1488,9 +1488,9 @@ describe('renderSummary', () => {
         '| Low | 0 | 0 | 0 | 0 | – |',
         '| Unknown | 0 | 0 | 0 | 0 | – |',
         '',
-        'Reachable: the vulnerable code path can be triggered in this build. Unresolved: reachability is not decided yet.',
+        'Reachable: the vulnerable code path can be triggered in this build. Inconclusive: the analysis could not decide, or has not classified the CVE yet.',
         '',
-        "Blocks: the reachable and unresolved CVEs at `critical` or above — they fail the gate. – marks a severity that fail-on `critical` doesn't gate.",
+        "Blocks: the reachable and inconclusive CVEs at `critical` or above — they fail the gate. – marks a severity that fail-on `critical` doesn't gate.",
         '',
         `Scan [22222222…](${SCAN_URL}) · status \`success\` · checked 5 Nov 2026, 10:00 UTC · classification \`settled\` · fail-on: \`critical\``,
         '',
@@ -1522,7 +1522,9 @@ describe('renderSummary', () => {
   it('notes a scan with no reachability classification', () => {
     const md = renderSummary(report({ 'cve-counts': counts({ classification: 'not-applicable' }) }));
     assert.ok(
-      md.includes('This scan has no reachability classification, so each of its CVEs counts as unresolved.'),
+      md.includes(
+        'This scan has no reachability classification, so each of its CVEs counts as inconclusive.',
+      ),
     );
   });
 
@@ -2184,7 +2186,7 @@ describe('reshapeBlocked', () => {
         '|---|---|---|---|',
         '| CVE-1 | Critical | openssl 3.0.1 | CISA KEV, EPSS 0.95 |',
         '| CVE-2 | High | busy\\|box 1.36, a\\\\ | Fix Now |',
-        '| CVE-3 | Medium | not named in the VEX | Unresolved |',
+        '| CVE-3 | Medium | not named in the VEX | Inconclusive |',
         '',
         '… and 4 more: [the scan](u) lists every CVE.',
       ].join('\n'),
@@ -2207,7 +2209,7 @@ describe('reshapeBlocked', () => {
         '| CVE | Severity | Component | Blocks because |',
         '|---|---|---|---|',
         '| CVE-1 | Critical | openssl 3.0.1 | Reachable (also Fix Now: EPSS 0.8858) |',
-        '| CVE-2 | High | zlib 1.2 | Unresolved |',
+        '| CVE-2 | High | zlib 1.2 | Inconclusive |',
         '| CVE-3 | High | musl 1.1 | Reachable (also Fix Now) |',
       ].join('\n'),
     );
@@ -2270,7 +2272,7 @@ describe('the headline and the next step', () => {
     );
     assert.ok(
       md.includes(
-        '\n**3 CVEs at `high` or above block this release** — reachable or unresolved: 1 critical, 2 high.\n',
+        '\n**3 CVEs at `high` or above block this release** — reachable or inconclusive: 1 critical, 2 high.\n',
       ),
       md,
     );

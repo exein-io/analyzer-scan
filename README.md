@@ -76,7 +76,7 @@ With `gate: 'true'`, the step uploads the image, waits for the scan to finish, d
 | `fail-on` | Blocks on |
 |---|---|
 | `fix-now` (default) | any fix-now CVE: reachable, and in CISA KEV or above the EPSS threshold, at any severity |
-| `critical`, `high`, `medium`, `low` | a CVE at that severity or above that is reachable or unresolved |
+| `critical`, `high`, `medium`, `low` | a CVE at that severity or above that is reachable or inconclusive (the Analyzer UI's word; `unresolved` in `cve-counts`) |
 | `none` | nothing. The step waits and downloads the evidence only |
 
 A CVE that the VEX marks `not_affected`, `resolved`, `resolved_with_pedigree` or `false_positive` never blocks.
@@ -283,7 +283,7 @@ The action verifies the CLI archive against the release's sha256 file and fails 
 | `scan-status` | `pending`, `in-progress`, `success`, `error` or `canceled` |
 | `finished` | `gate: status`: `'true'` once the scan has ended |
 | `sbom-path`, `vex-path`, `report-path` | Downloaded evidence |
-| `cve-counts` | JSON counts per severity: all, reachable, unreachable, unresolved |
+| `cve-counts` | JSON counts per severity: all, reachable, unreachable, unresolved (Inconclusive in the Analyzer UI) |
 | `blocking` | Number of blocking CVEs |
 | `fix-now` | Number of fix-now CVEs |
 | `ignored` | CVEs cleared by the config's ignore list |

@@ -412,7 +412,7 @@ function blocksColumn(
   return {
     cell: (s, n) => (gated.has(s) ? bold(n) : '–'),
     note:
-      `Blocks: the reachable and unresolved CVEs at \`${failOn}\` or above — they fail the gate. ` +
+      `Blocks: the reachable and inconclusive CVEs at \`${failOn}\` or above — they fail the gate. ` +
       `– marks a severity that fail-on \`${failOn}\` doesn't gate.`,
   };
 }
@@ -547,14 +547,15 @@ const CLI_CVE_HEADER = /^\| CVE \| Severity \| Reachability \| Fix now \| Compon
 /**
  * Why a CVE of the CLI's table blocks, from its Fix now and Reachability cells. Under fail-on `fix-now` (`byFixNow`)
  * a CVE blocks for its danger, as the CLI names it: `CISA KEV, EPSS 0.95`. Under a severity rule, `fail-on` or
- * `fail-on-new`, it blocks for its reachability, `Reachable` or `Unresolved`; a Fix Now CVE says so in brackets,
+ * `fail-on-new`, it blocks for its reachability, `Reachable` or `Inconclusive`; a Fix Now CVE says so in brackets,
  * `Reachable (also Fix Now: EPSS 0.95)`, as that is not why it blocks there.
  */
 function blocksBecause(fixNow: string, tier: string, byFixNow: boolean): string {
   const why = /^yes \((.*)\)$/.exec(fixNow);
   const danger = why ? why[1]!.replace(/^in /, '') : undefined;
   const isFixNow = fixNow === 'yes' || why !== null;
-  const reachability = capitalize(tier);
+  // The CLI writes the server's tier, `unresolved`; the Analyzer UI calls it Inconclusive.
+  const reachability = tier === 'unresolved' ? 'Inconclusive' : capitalize(tier);
   if (byFixNow && isFixNow) {
     return danger ?? 'Fix Now';
   }
@@ -672,7 +673,7 @@ function headline(
     const n = report.blocking;
     if (n === 0) {
       lines.push(
-        `**No CVE at \`${failOn}\` or above blocks this release** — none is reachable or unresolved` +
+        `**No CVE at \`${failOn}\` or above blocks this release** — none is reachable or inconclusive` +
           `${readIgnored(report).length > 0 ? ' after the ignore list' : ''}.`,
       );
     } else {
@@ -685,7 +686,7 @@ function headline(
           : {};
       lines.push(
         `**${n} ${plural(n, 'CVE', 'CVEs')} at \`${failOn}\` or above ${plural(n, 'blocks', 'block')} this release** — ` +
-          `reachable or unresolved${splitText(n, per)}.`,
+          `reachable or inconclusive${splitText(n, per)}.`,
       );
     }
   }
@@ -801,7 +802,7 @@ export function renderSummary(
   if (counts) {
     const column = blocksColumn(failOn, fixNow);
     details.push(
-      `| Severity | All | Reachable | Unreachable | Unresolved |${column ? ' Blocks |' : ''}`,
+      `| Severity | All | Reachable | Unreachable | Inconclusive |${column ? ' Blocks |' : ''}`,
       `|---|---:|---:|---:|---:|${column ? '---:|' : ''}`,
       ...SEVERITY_ROWS.map((s) => {
         const t = counts[s];
@@ -809,8 +810,8 @@ export function renderSummary(
         return `| ${capitalize(s)} | ${t.all} | ${t.reachable} | ${t.unreachable} | ${t.unresolved} |${cell}`;
       }),
       '',
-      'Reachable: the vulnerable code path can be triggered in this build. Unresolved: reachability is not ' +
-        'decided yet.',
+      'Reachable: the vulnerable code path can be triggered in this build. Inconclusive: the analysis could not ' +
+        'decide, or has not classified the CVE yet.',
     );
     if (column) {
       details.push('', column.note);
@@ -824,7 +825,7 @@ export function renderSummary(
     if (counts.classification === 'not-applicable') {
       details.push(
         '',
-        'This scan has no reachability classification, so each of its CVEs counts as unresolved.',
+        'This scan has no reachability classification, so each of its CVEs counts as inconclusive.',
       );
     }
   } else {
