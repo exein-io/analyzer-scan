@@ -18,8 +18,8 @@ export type FailOn = (typeof FAIL_ON_VALUES)[number];
 
 /**
  * What `fail-on` gates on when neither the input nor a config file sets it: the fix-now CVEs.
- * The action passes it to the CLI itself, since the bare CLI defaults to `critical`. v2 gated on `critical`, which
- * still works when set.
+ * The action passes it to the CLI itself, since a bare CLI before v2.0.0 defaults to `critical`. v2 of the action
+ * gated on `critical`, which still works when set.
  */
 export const DEFAULT_FAIL_ON: FailOn = 'fix-now';
 
@@ -33,7 +33,7 @@ export const CI_CONFIG_FILE = 'exein-ci-config.toml';
 export const DEFAULT_TIMEOUT_SECONDS = 3_600;
 
 /** The Analyzer CLI release this major of the action is built for. */
-export const DEFAULT_CLI_VERSION = 'v1.2.0';
+export const DEFAULT_CLI_VERSION = 'v2.0.0';
 
 /** What the `gate` input asks for: a scan, the release gate, or a scan's status. */
 export type Mode = 'scan' | 'gate' | 'status';
