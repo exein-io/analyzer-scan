@@ -228,7 +228,7 @@ From v2 to v3:
 - `fail-on` defaults to `fix-now` instead of `critical`. Set `fail-on: critical` to keep v2 behavior, and also when you pin a CLI older than v1.2.0 or use a server without fix-now counts.
 - The gate comments on pull requests. Grant `pull-requests: write` or set `pr-comment: 'false'`.
 - `timeout` defaults to `1h` instead of `5h30m`.
-- `cli-version` defaults to `v1.2.0`.
+- `cli-version` defaults to `v1.2.0`, and to `v2.0.0` since v3.0.2.
 
 From v1 to v2:
 
@@ -250,7 +250,7 @@ From v1 to v2:
 | `label` | branch | Version label recorded on the scan |
 | `commit` | PR head or `GITHUB_SHA` | Commit recorded on the scan |
 | `digest` | | Image digest recorded on the scan |
-| `cli-version` | `v1.2.0` | Analyzer CLI release |
+| `cli-version` | `v2.0.0` | Analyzer CLI release |
 | `timeout` | `1h` | How long the step waits, such as `90m` |
 | `gate` | `false` | `false`, `true` or `status` |
 | `scan-id` | | Gate or check this scan instead of uploading |

@@ -31793,8 +31793,8 @@ const FAIL_ON_SEVERITIES = ['critical', 'high', 'medium', 'low'];
 const FAIL_ON_VALUES = [...FAIL_ON_SEVERITIES, 'fix-now', 'none'];
 /**
  * What `fail-on` gates on when neither the input nor a config file sets it: the fix-now CVEs.
- * The action passes it to the CLI itself, since the bare CLI defaults to `critical`. v2 gated on `critical`, which
- * still works when set.
+ * The action passes it to the CLI itself, since a bare CLI before v2.0.0 defaults to `critical`. v2 of the action
+ * gated on `critical`, which still works when set.
  */
 const DEFAULT_FAIL_ON = 'fix-now';
 /** The file the CLI finds in its working directory, the repository's gate policy (CLI v1.2.0). */
@@ -31805,7 +31805,7 @@ const CI_CONFIG_FILE = 'exein-ci-config.toml';
  */
 const DEFAULT_TIMEOUT_SECONDS = 3_600;
 /** The Analyzer CLI release this major of the action is built for. */
-const DEFAULT_CLI_VERSION = 'v1.2.0';
+const DEFAULT_CLI_VERSION = 'v2.0.0';
 function parseMode(value) {
     switch (value.trim().toLowerCase()) {
         case '':
@@ -32880,8 +32880,8 @@ function configFileInPlay(inputs, deps) {
 /**
  * The config file and `fail-on` of the gate. A `config` input that names no file throws. With no `fail-on` input
  * and no config file (the input, `ANALYZER_CI_CONFIG`, or `exein-ci-config.toml` in the workspace), the action
- * passes `fail-on fix-now` itself, its default since v3, over the bare CLI's `critical`. Otherwise it leaves
- * `fail-on` unset, so the CLI reads it from the file, or the input wins over the file.
+ * passes `fail-on fix-now` itself, its default since v3, over the `critical` of a bare CLI before v2.0.0. Otherwise
+ * it leaves `fail-on` unset, so the CLI reads it from the file, or the input wins over the file.
  */
 function resolveGateConfig(inputs, deps) {
     const resolved = {};

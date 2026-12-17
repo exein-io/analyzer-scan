@@ -13,7 +13,7 @@
               "$ref": "#/definitions/FailOn"
             }
           ],
-          "description": "The lowest severity whose reachable or unresolved CVEs fail the\ngate; fix-now fails on any fix-now CVE (reachable, and in CISA KEV\nor EPSS >= 0.30); none only reports. Flag: --fail-on. Default\nfix-now with this file (the CLI without a file: critical)."
+          "description": "The lowest severity whose reachable or inconclusive CVEs fail the\ngate; fix-now fails on any fix-now CVE (reachable, and in CISA KEV\nor EPSS >= 0.30); none only reports. Flag: --fail-on. Default\nfix-now."
         },
         "fail-on-new": {
           "allOf": [
@@ -21,7 +21,7 @@
               "$ref": "#/definitions/Severity"
             }
           ],
-          "description": "Also fail on the CVEs that are new against the base scan\n(--base-scan), at or above this severity, reachable or unresolved.\nWithout a base scan the rule is skipped with a warning. Flag:\n--fail-on-new."
+          "description": "Also fail on the CVEs that are new against the base scan\n(--base-scan), at or above this severity, reachable or inconclusive.\nWithout a base scan the rule is skipped with a warning. Flag:\n--fail-on-new."
         },
         "ignore": {
           "description": "Accepted risks: CVEs that do not fail the gate until a date. They\napply to the gate only, and stay visible as ignored in its reports.\nNot applied under `fail-on = \"fix-now\"`, whose server count names\nno CVE; they apply with a severity `fail-on` and to `fail-on-new`.\nFor a CVE that does not affect the image, publish a build VEX\ninstead (`scan new --vex`).",

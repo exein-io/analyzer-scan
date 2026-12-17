@@ -185,8 +185,8 @@ export function configFileInPlay(
 /**
  * The config file and `fail-on` of the gate. A `config` input that names no file throws. With no `fail-on` input
  * and no config file (the input, `ANALYZER_CI_CONFIG`, or `exein-ci-config.toml` in the workspace), the action
- * passes `fail-on fix-now` itself, its default since v3, over the bare CLI's `critical`. Otherwise it leaves
- * `fail-on` unset, so the CLI reads it from the file, or the input wins over the file.
+ * passes `fail-on fix-now` itself, its default since v3, over the `critical` of a bare CLI before v2.0.0. Otherwise
+ * it leaves `fail-on` unset, so the CLI reads it from the file, or the input wins over the file.
  */
 export function resolveGateConfig(
   inputs: Pick<GateInputs, 'config' | 'failOn' | 'cliVersion'>,
